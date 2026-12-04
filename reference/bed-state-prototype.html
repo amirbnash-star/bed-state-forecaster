@@ -1,0 +1,1442 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bed State Forecaster</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Barlow+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: a site-team control board. Left rail = today's bed state and the actions on the table; right = the ward board for a chosen night, then the forecast that explains it. */
+:root {
+  --bg: #e9eeee;
+  --surface: #fbfcfc;
+  --surface-2: #f1f4f4;
+  --ink: #0f1a1c;
+  --ink-2: #46555a;
+  --ink-3: #75848a;
+  --line: #d3dbdc;
+  --accent: #2a78d6;      /* with actions (series 1) */
+  --accent-soft: rgba(42,120,214,.16);
+  --nctr: #eb6834;        /* no criteria to reside (series 2) */
+  --base: #7d8a8f;        /* no-action baseline */
+  --base-soft: rgba(125,138,143,.20);
+  --free: #ffffff;
+  --critical: #d03b3b;
+  --warning: #fab219;
+  --serious: #ec835a;
+  --good: #0ca30c;
+  --ok-text: #0b6b2a;
+  --bad-text: #a32727;
+  --font-display: "Barlow Condensed", "Arial Narrow", "Roboto Condensed", sans-serif;
+  --font-body: "Atkinson Hyperlegible", "Segoe UI", system-ui, sans-serif;
+  --r: 10px;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e1213; --surface: #161b1c; --surface-2: #1d2425; --ink: #edf2f2; --ink-2: #b2bec0; --ink-3: #7f8d90;
+    --line: #2b3436; --accent: #3987e5; --accent-soft: rgba(57,135,229,.22); --nctr: #d95926; --base: #8b979b;
+    --base-soft: rgba(139,151,155,.22); --free: #1d2425; --ok-text: #58c46a; --bad-text: #f08a8a; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0e1213; --surface: #161b1c; --surface-2: #1d2425; --ink: #edf2f2; --ink-2: #b2bec0; --ink-3: #7f8d90;
+  --line: #2b3436; --accent: #3987e5; --accent-soft: rgba(57,135,229,.22); --nctr: #d95926; --base: #8b979b;
+  --base-soft: rgba(139,151,155,.22); --free: #1d2425; --ok-text: #58c46a; --bad-text: #f08a8a; color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 15px/1.5 var(--font-body); -webkit-font-smoothing: antialiased; }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; line-height: 1.1; }
+button, input, select, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.num { font-variant-numeric: tabular-nums; }
+.muted { color: var(--ink-3); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* ---------- top bar ---------- */
+.top { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; padding: 14px clamp(16px, 3vw, 32px); background: var(--surface); border-bottom: 1px solid var(--line); }
+.brand { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.brand h1 { font-size: 26px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.brand .site { font-size: 13px; color: var(--ink-2); }
+.demo-pill { font-size: 12px; font-weight: 700; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--ink-2); background: var(--surface-2); }
+.tabs { margin-left: auto; display: flex; gap: 4px; background: var(--surface-2); border: 1px solid var(--line); padding: 3px; border-radius: 9px; }
+.tabs a { text-decoration: none; color: var(--ink-2); padding: 6px 14px; border-radius: 7px; font-weight: 700; font-size: 14px; }
+.tabs a[aria-current="page"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+
+/* ---------- views ---------- */
+.view { display: none; }
+.view.on { display: block; }
+.wrap { padding: 20px clamp(16px, 3vw, 32px) 48px; }
+.grid { display: grid; grid-template-columns: minmax(300px, 360px) minmax(0, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 980px) { .grid { grid-template-columns: 1fr; } }
+.rail { display: flex; flex-direction: column; gap: 16px; }
+.main { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 16px 18px; }
+.card h2 { font-size: 20px; font-weight: 600; letter-spacing: .02em; }
+.card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.card-head p { margin: 2px 0 0; color: var(--ink-2); font-size: 13px; }
+.eyebrow { font-family: var(--font-display); font-weight: 600; font-size: 13px; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-3); }
+
+/* ---------- form bits ---------- */
+.fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
+.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.field label { font-size: 12.5px; color: var(--ink-2); line-height: 1.25; }
+.field input, .field select { width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-2); font-variant-numeric: tabular-nums; }
+.field input:focus, .field select:focus { border-color: var(--accent); }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--surface-2); }
+.seg button { border: 0; background: transparent; padding: 5px 11px; cursor: pointer; font-size: 13px; font-weight: 700; color: var(--ink-2); }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--surface); }
+.row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.row + .row { margin-top: 10px; }
+.btn { border: 1px solid var(--line); background: var(--surface-2); padding: 7px 12px; border-radius: 8px; cursor: pointer; font-weight: 700; font-size: 13.5px; }
+.btn:hover { border-color: var(--ink-3); }
+.btn.primary { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+
+/* ---------- action cards ---------- */
+.acts { display: flex; flex-direction: column; gap: 10px; }
+.act { border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px 12px; background: var(--surface); position: relative; border-left: 4px solid var(--accent); }
+.act.pressure { border-left-color: var(--critical); }
+.act.off { opacity: .55; border-left-color: var(--line); }
+.act-head { display: flex; align-items: center; gap: 8px; }
+.act-head strong { font-size: 14.5px; line-height: 1.25; flex: 1; }
+.act-blurb { margin: 2px 0 8px; font-size: 12.5px; color: var(--ink-2); line-height: 1.35; }
+.icon-btn { border: 1px solid transparent; background: transparent; width: 28px; height: 28px; border-radius: 6px; cursor: pointer; color: var(--ink-3); font-size: 18px; line-height: 1; }
+.icon-btn:hover { border-color: var(--line); color: var(--ink); }
+.switch { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); cursor: pointer; }
+.switch input { width: 16px; height: 16px; accent-color: var(--accent); }
+.act-val { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 10px; }
+.act-val input[type=range] { width: 100%; accent-color: var(--accent); }
+.act.pressure .act-val input[type=range] { accent-color: var(--critical); }
+.act-val output { font-family: var(--font-display); font-weight: 600; font-size: 20px; min-width: 3.2ch; text-align: right; }
+.act-unit { font-size: 12px; color: var(--ink-3); margin-top: -2px; }
+.act-when { display: grid; grid-template-columns: 1.4fr 1fr; gap: 8px; margin-top: 8px; }
+.act-when .field input, .act-when .field select { padding: 5px 7px; }
+.act-note { font-size: 12px; color: var(--bad-text); margin-top: 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { border: 1px dashed var(--ink-3); background: transparent; border-radius: 999px; padding: 4px 10px; font-size: 12.5px; cursor: pointer; color: var(--ink-2); font-weight: 700; }
+.chip:hover { border-style: solid; color: var(--ink); }
+.chip.pressure { border-color: var(--critical); }
+.sub-h { display: flex; align-items: baseline; justify-content: space-between; margin: 4px 0 8px; }
+.sub-h h3 { font-size: 17px; font-weight: 600; letter-spacing: .02em; }
+
+/* ---------- hero board ---------- */
+.hero { padding: 18px 18px 14px; }
+.hero-top { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; align-items: flex-end; }
+.hero-title { font-family: var(--font-display); font-weight: 600; font-size: clamp(28px, 3.6vw, 40px); letter-spacing: .01em; line-height: 1.05; }
+.hero-title .of { color: var(--ink-3); font-weight: 500; }
+.hero-sub { color: var(--ink-2); font-size: 14px; margin-top: 4px; }
+.opel { display: flex; gap: 8px; flex-wrap: wrap; }
+.opel-chip { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px; font-size: 12.5px; background: var(--surface-2); }
+.opel-chip b { font-family: var(--font-display); font-size: 17px; font-weight: 700; }
+.lvl { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+.board-wrap { margin: 14px 0 10px; }
+.board-wrap svg { width: 100%; height: auto; display: block; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; color: var(--ink-2); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; flex: none; }
+.scrub { display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.scrub input { width: 100%; accent-color: var(--ink); }
+.scrub-date { font-family: var(--font-display); font-weight: 600; font-size: 18px; min-width: 11ch; }
+
+/* ---------- KPI tiles ---------- */
+.kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 1180px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 460px) { .kpis { grid-template-columns: 1fr; } }
+.kpi { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 12px 14px; display: flex; flex-direction: column; gap: 2px; }
+.kpi .lab { font-size: 13px; color: var(--ink-2); line-height: 1.3; min-height: 2.6em; }
+.kpi .val { font-family: var(--font-display); font-weight: 600; font-size: 38px; line-height: 1.05; }
+.kpi .val small { font-size: 18px; color: var(--ink-3); font-weight: 500; }
+.kpi .cmp { font-size: 13px; color: var(--ink-2); }
+.delta { font-weight: 700; }
+.delta.good { color: var(--ok-text); }
+.delta.bad { color: var(--bad-text); }
+
+/* ---------- chart ---------- */
+.chart-box { position: relative; }
+.chart-box svg { width: 100%; height: auto; display: block; overflow: visible; }
+.tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; box-shadow: 0 6px 18px rgba(0,0,0,.14); min-width: 200px; display: none; z-index: 3; }
+.tip h4 { margin: 0 0 4px; font-family: var(--font-display); font-size: 15px; font-weight: 600; }
+.tip table { border-collapse: collapse; width: 100%; }
+.tip td { padding: 1px 0; }
+.tip td:last-child { text-align: right; font-variant-numeric: tabular-nums; padding-left: 12px; }
+.key { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+.key.dash { background: repeating-linear-gradient(90deg, var(--base) 0 4px, transparent 4px 7px); }
+
+/* ---------- risk strip ---------- */
+.risk { display: grid; gap: 4px; overflow-x: auto; }
+.risk-row { display: grid; grid-template-columns: 112px repeat(var(--n), minmax(30px, 1fr)); gap: 3px; align-items: center; min-width: calc(112px + var(--n) * 33px); }
+.risk-row .rl { font-size: 12.5px; color: var(--ink-2); }
+.risk-cell { height: 30px; border-radius: 4px; display: grid; place-items: center; font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; cursor: pointer; border: 1px solid transparent; }
+.risk-cell.sel { border-color: var(--ink); }
+.risk-hdr { font-size: 11px; color: var(--ink-3); text-align: center; line-height: 1.15; }
+.risk-scale { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-3); margin-top: 8px; }
+.risk-scale .bar { display: flex; height: 8px; width: 160px; border-radius: 4px; overflow: hidden; }
+.risk-scale .bar i { flex: 1; }
+
+/* ---------- impact ---------- */
+.imp { display: flex; flex-direction: column; gap: 12px; }
+.imp-row { display: grid; grid-template-columns: minmax(150px, 230px) minmax(0, 1fr); gap: 14px; align-items: center; }
+@media (max-width: 560px) { .imp-row { grid-template-columns: 1fr; gap: 4px; } }
+.imp-name { font-size: 14px; font-weight: 700; line-height: 1.25; }
+.imp-name small { display: block; font-weight: 400; color: var(--ink-3); font-size: 12px; }
+.imp-bar { display: flex; align-items: center; gap: 8px; }
+.imp-track { flex: 1; height: 14px; position: relative; }
+.imp-fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); border-radius: 0 4px 4px 0; min-width: 2px; }
+.imp-val { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 13.5px; min-width: 5ch; }
+.imp-meta { grid-column: 2; font-size: 12.5px; color: var(--ink-2); margin-top: -6px; }
+@media (max-width: 560px) { .imp-meta { grid-column: 1; margin-top: 0; } }
+.empty { color: var(--ink-3); font-size: 14px; padding: 6px 0; }
+
+/* ---------- table ---------- */
+.tbl-wrap { overflow-x: auto; }
+table.daily { border-collapse: collapse; width: 100%; font-size: 13px; min-width: 720px; }
+table.daily th, table.daily td { padding: 6px 8px; text-align: right; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; white-space: nowrap; }
+table.daily th { font-weight: 700; color: var(--ink-2); font-size: 12px; vertical-align: bottom; }
+table.daily th:first-child, table.daily td:first-child { text-align: left; }
+table.daily tr.wkend td:first-child { font-weight: 700; }
+.pill { display: inline-flex; align-items: center; gap: 5px; }
+
+/* ---------- brief ---------- */
+.brief { width: 100%; min-height: 150px; resize: vertical; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--surface-2); font-size: 13.5px; line-height: 1.5; }
+.copy-msg { font-size: 13px; color: var(--ok-text); }
+
+/* ---------- calibrate & method ---------- */
+.two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 980px) { .two { grid-template-columns: 1fr; } }
+.set-group { margin-top: 14px; }
+.set-group h3 { font-size: 16px; font-weight: 600; margin-bottom: 8px; letter-spacing: .02em; }
+.dow { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.dow .field input { padding: 6px 4px; text-align: center; }
+textarea.csv { width: 100%; min-height: 220px; font: 12.5px/1.45 ui-monospace, "SFMono-Regular", Menlo, monospace; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-2); }
+.cal-out { margin-top: 12px; font-size: 14px; }
+.cal-out dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 8px 0 0; }
+.cal-out dt { color: var(--ink-2); }
+.cal-out dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 700; }
+.err { color: var(--bad-text); font-weight: 700; }
+.prose { max-width: 72ch; }
+.prose p { margin: 0 0 10px; }
+.methods { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; }
+.method h3 { font-size: 19px; font-weight: 600; margin-bottom: 6px; }
+.method dl { margin: 0; display: grid; gap: 6px; }
+.method dt { font-family: var(--font-display); font-weight: 600; letter-spacing: .1em; text-transform: uppercase; font-size: 12px; color: var(--ink-3); }
+.method dd { margin: 0 0 4px; font-size: 14px; }
+.method .live { background: var(--accent-soft); border-radius: 6px; padding: 6px 8px; }
+.method .cite { font-size: 12.5px; color: var(--ink-2); margin-top: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
+ol.refs { padding-left: 22px; margin: 0; display: grid; gap: 8px; font-size: 14px; }
+ol.refs a { color: var(--accent); }
+ul.lim { margin: 0; padding-left: 20px; display: grid; gap: 6px; font-size: 14px; }
+.busy { font-size: 12px; color: var(--ink-3); }
+@media (prefers-reduced-motion: no-preference) {
+  .board-cell { transition: fill .25s ease; }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <h1>Bed State Forecaster</h1>
+    <span class="site">General &amp; acute beds · <span id="siteName">Demo General Hospital</span></span>
+    <span class="demo-pill" title="Figures are synthetic until you calibrate with your own history">Synthetic demo data</span>
+  </div>
+  <nav class="tabs" aria-label="Views">
+    <a href="#forecast" data-view="forecast">Forecast</a>
+    <a href="#calibrate" data-view="calibrate">Calibrate</a>
+    <a href="#method" data-view="method">Method</a>
+  </nav>
+</header>
+
+<!-- ================= FORECAST ================= -->
+<section class="view wrap" id="view-forecast" aria-label="Forecast">
+  <div class="grid">
+    <aside class="rail">
+      <div class="card">
+        <div class="card-head"><div><div class="eyebrow">Step 1</div><h2>Bed state now</h2></div><span class="muted" id="nowStamp"></span></div>
+        <div class="fields">
+          <div class="field"><label for="in-core">Core G&amp;A beds open</label><input id="in-core" type="number" min="20" max="3000" step="1" data-p="coreBeds"></div>
+          <div class="field"><label for="in-esc">Escalation beds already open</label><input id="in-esc" type="number" min="0" max="300" step="1" data-p="escalationOpen"></div>
+          <div class="field"><label for="in-occ">Patients in beds</label><input id="in-occ" type="number" min="0" max="3300" step="1" data-p="occupied"></div>
+          <div class="field"><label for="in-nctr">of whom no criteria to reside</label><input id="in-nctr" type="number" min="0" max="3000" step="1" data-p="nctrNow"></div>
+          <div class="field"><label for="in-wait">Waiting in ED for a bed (DTA)</label><input id="in-wait" type="number" min="0" max="500" step="1" data-p="waitingNow"></div>
+          <div class="field"><label for="in-runs">Simulations</label>
+            <select id="in-runs"><option value="200">200 (fast)</option><option value="500">500</option><option value="1000">1,000 (precise)</option></select></div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <span class="muted" style="font-size:13px">Forecast window</span>
+          <div class="seg" role="group" aria-label="Forecast window" id="horizonSeg">
+            <button type="button" data-h="7">7 nights</button><button type="button" data-h="14">14</button><button type="button" data-h="21">21</button><button type="button" data-h="28">28</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><div><div class="eyebrow">Step 2</div><h2>Actions you could take</h2></div></div>
+        <div class="acts" id="actList"></div>
+        <div class="sub-h"><span class="muted" style="font-size:13px">Add an action</span></div>
+        <div class="chips" id="actChips"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><div><div class="eyebrow">Step 3</div><h2>Pressures you expect</h2></div><p>Applied to both the no-action and with-action forecasts.</p></div>
+        <div class="acts" id="presList"></div>
+        <div class="sub-h"><span class="muted" style="font-size:13px">Add a pressure</span></div>
+        <div class="chips" id="presChips"></div>
+      </div>
+      <div class="row"><button class="btn" type="button" id="resetScenario">Reset to example scenario</button><span class="busy" id="busy" aria-live="polite"></span></div>
+    </aside>
+
+    <div class="main">
+      <div class="card hero">
+        <div class="hero-top">
+          <div>
+            <div class="eyebrow" id="heroEyebrow">Midnight bed state</div>
+            <div class="hero-title num" id="heroTitle"></div>
+            <div class="hero-sub" id="heroSub"></div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end">
+            <div class="seg" role="group" aria-label="Scenario shown on the board" id="boardSeg">
+              <button type="button" data-s="base">No action</button><button type="button" data-s="act">With actions</button>
+            </div>
+            <div class="opel" id="opel"></div>
+          </div>
+        </div>
+        <div class="board-wrap" id="board" role="img"></div>
+        <div class="legend" id="boardLegend">
+          <span><i class="sw" style="background:var(--accent)"></i>In active care</span>
+          <span><i class="sw" style="background:var(--nctr)"></i>No criteria to reside</span>
+          <span><i class="sw" style="background:var(--free);border:1.5px solid var(--ink-3)"></i>Free bed</span>
+          <span><i class="sw" style="background:repeating-linear-gradient(45deg,var(--ink-3) 0 1.5px,transparent 1.5px 4px);border:1px solid var(--ink-3)"></i>Closed</span>
+          <span><i class="sw" style="background:var(--critical);border-radius:50%"></i>Waiting in ED for a bed</span>
+        </div>
+        <div class="scrub">
+          <label for="dayScrub" class="muted" style="font-size:13px">Night</label>
+          <input id="dayScrub" type="range" min="0" max="14" step="1">
+          <span class="scrub-date" id="scrubDate"></span>
+        </div>
+      </div>
+
+      <div class="kpis" id="kpis"></div>
+
+      <div class="card">
+        <div class="card-head">
+          <div><h2>Patients needing a bed</h2><p>Inpatients plus patients waiting in ED, at midnight. Lines are the median of all simulations; bands hold 80% of them.</p></div>
+          <div class="legend" id="fanLegend">
+            <span><i class="key" style="background:var(--accent)"></i>With actions</span>
+            <span><i class="key dash"></i>No action</span>
+            <span><i class="key" style="background:var(--ink)"></i>Open beds</span>
+          </div>
+        </div>
+        <div class="chart-box" id="fanBox"><div class="tip" id="fanTip"></div></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><div><h2>Chance of no free bed at midnight</h2><p>Share of simulations where at least one admitted patient is still waiting in ED. Select a night to show it on the board.</p></div></div>
+        <div class="risk" id="risk"></div>
+        <div class="risk-scale"><span>0%</span><span class="bar" id="riskScale"></span><span>100%</span></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><div><h2>What each action buys you</h2><p>Each action run on its own against the no-action forecast, same pressures and same simulated patients.</p></div></div>
+        <div class="imp" id="impact"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><div><h2>Bed meeting brief</h2><p>Plain-text summary to paste into a site report or chat.</p></div>
+          <div class="row"><span class="copy-msg" id="copyMsg" aria-live="polite"></span><button class="btn primary" type="button" id="copyBrief">Copy brief</button></div></div>
+        <textarea class="brief" id="brief" readonly aria-label="Bed meeting brief"></textarea>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><div><h2>Night by night</h2><p>Medians across simulations unless marked P90 (9 in 10 simulations are at or below it).</p></div>
+          <div class="seg" role="group" aria-label="Scenario in table" id="tblSeg"><button type="button" data-s="base">No action</button><button type="button" data-s="act">With actions</button></div></div>
+        <div class="tbl-wrap"><table class="daily" id="daily"></table></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= CALIBRATE ================= -->
+<section class="view wrap" id="view-calibrate" aria-label="Calibrate">
+  <div class="two">
+    <div class="card">
+      <div class="card-head"><div><h2>Calibrate from your history</h2><p>Paste daily figures for at least 4 weeks, one row per day. Columns: date, emergency_admissions, elective_admissions, discharges, occupied_beds, nctr. The last three are optional but improve the fit.</p></div></div>
+      <div class="row">
+        <input type="file" id="csvFile" accept=".csv,text/csv,.txt" aria-label="Choose a CSV file">
+        <button class="btn" type="button" id="loadExample">Load example history</button>
+      </div>
+      <div style="margin-top:10px"><label for="csvText" class="sr">History CSV</label><textarea class="csv" id="csvText" spellcheck="false" placeholder="date,emergency_admissions,elective_admissions,discharges,occupied_beds,nctr&#10;2026-10-01,101,18,117,601,86"></textarea></div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn primary" type="button" id="runCal">Calibrate and apply</button>
+        <button class="btn" type="button" id="copyTemplate">Copy blank template</button>
+        <span class="busy" id="calBusy" aria-live="polite"></span>
+      </div>
+      <div class="cal-out" id="calOut"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><div><h2>Model settings</h2><p>Calibration fills these in. You can also set them by hand.</p></div><button class="btn" type="button" id="resetParams">Reset to defaults</button></div>
+      <div class="field" style="max-width:320px"><label for="siteInput">Hospital or site name</label><input id="siteInput" type="text" maxlength="60"></div>
+      <div id="settings"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= METHOD ================= -->
+<section class="view wrap" id="view-method" aria-label="Method">
+  <div class="card prose" style="margin-bottom:16px;max-width:none">
+    <h2 style="margin-bottom:8px">How the forecast works</h2>
+    <p>Every simulation follows each patient night by night. Patients arrive, receive care until they are medically ready, then either go home or wait for supported discharge. Actions change that flow; pressures add demand or remove beds. Running hundreds of simulations turns the uncertainty in arrivals and stays into a range and a probability. Each card below says why a method is used, how it is applied here and what it gives in the current forecast.</p>
+  </div>
+  <div class="methods" id="methods"></div>
+  <div class="two" style="margin-top:16px">
+    <div class="card"><h2 style="margin-bottom:10px">Assumptions and limits</h2>
+      <ul class="lim">
+        <li>Synthetic demo figures until you calibrate. Not validated for operational decisions; backtest against your own bed states before relying on it.</li>
+        <li>All G&amp;A beds are treated as one pool. Real hospitals also have specialty, sex, side-room and acuity constraints, so pressure starts at lower occupancy than the model shows.</li>
+        <li>One time step per day. Morning discharges, afternoon admission peaks and corridor care within a day are not modelled.</li>
+        <li>Patients waiting in ED leave the queue at a fixed daily rate (treated and discharged, or transferred). Set it in Model settings.</li>
+        <li>Deferred electives are rebooked after the forecast window.</li>
+        <li>The size of each action is your input. The model shows what that size would do to flow, not whether it is achievable or staffed.</li>
+        <li>Emergency demand above 30 a day uses a normal approximation to the Poisson distribution.</li>
+      </ul>
+    </div>
+    <div class="card"><h2 style="margin-bottom:10px">References</h2>
+      <ol class="refs" id="refs"></ol>
+    </div>
+  </div>
+</section>
+
+<script>
+// ===== Bed state simulation engine (patient-level Monte Carlo) =====
+// Pure functions, no DOM. Shared by the page and the Node test harness.
+
+const ACTION_TYPES = {
+  escalation:  { kind: 'action',   label: 'Open escalation beds',            unit: 'beds',       min: 1,  max: 60,  step: 1,  def: 12,
+                 blurb: 'Adds staffed beds to the open bed base for the period.' },
+  push:        { kind: 'action',   label: 'Criteria-led discharge push',     unit: 'extra discharges/day', min: 1, max: 30, step: 1, def: 8,
+                 blurb: 'Brings forward discharge for patients due to be ready within about a day.' },
+  nctr:        { kind: 'action',   label: 'Clear no-criteria-to-reside',     unit: 'extra discharges/day', min: 1, max: 20, step: 1, def: 4,
+                 blurb: 'Discharge to assess, step-down or care-home beds for medically fit patients.' },
+  vw:          { kind: 'action',   label: 'Virtual ward step-down',          unit: 'patients/day', min: 1, max: 20, step: 1, def: 3,
+                 blurb: 'Moves patients with 2+ days of care left to hospital at home.' },
+  parity:      { kind: 'action',   label: 'Seven-day discharging',           unit: '% of weekday rate', min: 50, max: 100, step: 5, def: 85,
+                 blurb: 'Raises weekend discharges toward the weekday rate.' },
+  defer:       { kind: 'action',   label: 'Defer elective inpatients',       unit: '% of list',  min: 5,  max: 100, step: 5, def: 30,
+                 blurb: 'Postpones planned inpatient admissions beyond the forecast window.' },
+  avoid:       { kind: 'action',   label: 'Admission avoidance (SDEC/UCR)',  unit: '% fewer emergency admissions', min: 1, max: 20, step: 1, def: 5,
+                 blurb: 'Same day emergency care and urgent community response treat patients without a bed.' },
+  surge:       { kind: 'pressure', label: 'Demand surge (flu, norovirus)',   unit: '% more emergency admissions', min: 1, max: 30, step: 1, def: 8,
+                 blurb: 'Seasonal respiratory or outbreak demand above the usual pattern.' },
+  closure:     { kind: 'pressure', label: 'Ward or bay closure',             unit: 'beds closed', min: 1, max: 60, step: 1, def: 14,
+                 blurb: 'Beds lost to infection control, estates or staffing.' },
+};
+
+const DEFAULT_PARAMS = {
+  coreBeds: 620,          // core G&A beds open overnight
+  escalationOpen: 0,      // escalation beds already open now
+  occupied: 606,          // patients in beds now
+  nctrNow: 84,            // of whom no criteria to reside
+  waitingNow: 9,          // decision-to-admit patients waiting in ED
+  emergMean: 94,          // emergency admissions per day (mean over week)
+  dow: [1.10, 1.03, 1.01, 1.00, 1.00, 0.92, 0.94], // Mon..Sun multipliers
+  electiveWeekday: 19,    // elective inpatient admissions per weekday
+  electiveWeekend: 2,
+  losEmerg: 4.2,          // mean days from admission to medically ready (emergency)
+  losElective: 2.4,
+  losCV: 1.1,             // coefficient of variation of length of stay (lognormal)
+  complexEmerg: 0.13,     // share of emergency patients who need a supported discharge
+  complexElective: 0.03,
+  dischargeWeekday: 0.92, // share of ready, simple patients discharged that day
+  dischargeSat: 0.60,
+  dischargeSun: 0.45,
+  nctrRateWeekday: 0.17,  // daily chance an NCTR patient leaves
+  nctrRateWeekend: 0.05,
+  edAttrition: 0.10,      // share of ED waiters who leave the queue per day (treated and discharged, transferred)
+  demandCV: 0.05,         // run-to-run uncertainty in demand level
+};
+
+// ---------- random numbers ----------
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function seedFor(base, run, day, stream) {
+  // integer hash so every (run, day, process) gets its own stream: common random numbers across scenarios
+  let h = base ^ Math.imul(run + 1, 0x9E3779B1) ^ Math.imul(day + 7, 0x85EBCA77) ^ Math.imul(stream + 13, 0xC2B2AE3D);
+  h = Math.imul(h ^ (h >>> 16), 0x7FEB352D);
+  h = Math.imul(h ^ (h >>> 15), 0x846CA68B);
+  return (h ^ (h >>> 16)) >>> 0;
+}
+function normal(rng) {
+  let u = 0, v = 0;
+  while (u === 0) u = rng();
+  v = rng();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+}
+function poissonFromZ(lam, z, rng) {
+  if (lam <= 0) return 0;
+  if (lam >= 30) return Math.max(0, Math.round(lam + Math.sqrt(lam) * z));
+  // Knuth for small means
+  const L = Math.exp(-lam); let k = 0, p = 1;
+  do { k++; p *= rng(); } while (p > L);
+  return k - 1;
+}
+function stochRound(x, rng) { const f = Math.floor(x); return f + (rng() < x - f ? 1 : 0); }
+
+// ---------- helpers ----------
+function dowIndex(date) { return (date.getDay() + 6) % 7; } // Mon=0 .. Sun=6
+function addDays(date, n) { const d = new Date(date); d.setDate(d.getDate() + n); return d; }
+
+function actionLevers(actions, day) {
+  // combine every action live on this day (day is 1-based)
+  const lv = { esc: 0, closed: 0, push: 0, nctr: 0, vw: 0, parity: 0, electMult: 1, emergMult: 1 };
+  for (const a of actions) {
+    if (a.off) continue;
+    if (day < a.start || day > a.start + a.days - 1) continue;
+    const v = +a.value;
+    switch (a.type) {
+      case 'escalation': lv.esc += v; break;
+      case 'closure': lv.closed += v; break;
+      case 'push': lv.push += v; break;
+      case 'nctr': lv.nctr += v; break;
+      case 'vw': lv.vw += v; break;
+      case 'parity': lv.parity = Math.max(lv.parity, v / 100); break;
+      case 'defer': lv.electMult *= Math.max(0, 1 - v / 100); break;
+      case 'avoid': lv.emergMult *= Math.max(0, 1 - v / 100); break;
+      case 'surge': lv.emergMult *= 1 + v / 100; break;
+    }
+  }
+  return lv;
+}
+
+function lognormParams(mean, cv) {
+  const s2 = Math.log(1 + cv * cv);
+  return { mu: Math.log(mean) - s2 / 2, s: Math.sqrt(s2) };
+}
+
+// ---------- one run ----------
+function runOnce(p, actions, H, startDate, run, baseSeed) {
+  const cap0 = p.coreBeds + p.escalationOpen;
+  const maxN = Math.max(64, Math.ceil((p.coreBeds + p.escalationOpen + 200) * 2));
+  const rem = new Float64Array(maxN), cx = new Uint8Array(maxN);
+  let n = 0, nctr = 0, queue = Math.max(0, Math.round(p.waitingNow));
+
+  const E = lognormParams(p.losEmerg, p.losCV), El = lognormParams(p.losElective, p.losCV);
+
+  // initial patients: residual stay from the length-biased lognormal (inspection paradox)
+  const r0 = mulberry32(seedFor(baseSeed, run, 0, 0));
+  nctr = Math.max(0, Math.min(Math.round(p.nctrNow), Math.round(p.occupied)));
+  const acute0 = Math.max(0, Math.round(p.occupied) - nctr);
+  for (let i = 0; i < acute0 && n < maxN; i++) {
+    const L = Math.exp(E.mu + E.s * E.s + E.s * normal(r0));
+    rem[n] = r0() * L;
+    cx[n] = r0() < p.complexEmerg ? 1 : 0;
+    n++;
+  }
+  // run-level demand multiplier (overdispersion beyond Poisson)
+  const sig = Math.sqrt(Math.log(1 + p.demandCV * p.demandCV));
+  const runMult = Math.exp(-sig * sig / 2 + sig * normal(r0));
+
+  const out = new Array(H);
+  const remove = (i) => { n--; rem[i] = rem[n]; cx[i] = cx[n]; };
+
+  for (let d = 1; d <= H; d++) {
+    const date = addDays(startDate, d - 1);
+    const w = dowIndex(date);
+    const weekend = w >= 5;
+    const lv = actionLevers(actions, d);
+    const rD = mulberry32(seedFor(baseSeed, run, d, 1));
+    const rN = mulberry32(seedFor(baseSeed, run, d, 2));
+    const rX = mulberry32(seedFor(baseSeed, run, d, 3));
+    const rA = mulberry32(seedFor(baseSeed, run, d, 4));
+    const rL = mulberry32(seedFor(baseSeed, run, d, 5));
+
+    // 1. a day of care passes; ready patients go home or join the NCTR pool
+    let pd = w === 5 ? p.dischargeSat : w === 6 ? p.dischargeSun : p.dischargeWeekday;
+    if (weekend && lv.parity > 0) pd = Math.max(pd, p.dischargeWeekday * lv.parity);
+    let discharged = 0;
+    for (let i = n - 1; i >= 0; i--) {
+      rem[i] -= 1;
+      if (rem[i] <= 0) {
+        if (cx[i]) { remove(i); nctr++; }
+        else if (rD() < pd) { remove(i); discharged++; }
+      }
+    }
+    // 2. NCTR pool leaves at its own (slower) rate
+    let q = weekend ? p.nctrRateWeekend : p.nctrRateWeekday;
+    if (weekend && lv.parity > 0) q = Math.max(q, p.nctrRateWeekday * lv.parity);
+    let left = 0;
+    for (let k = 0; k < nctr; k++) if (rN() < q) left++;
+    nctr -= left;
+    const nctrExtra = Math.min(nctr, lv.nctr);
+    nctr -= nctrExtra;
+    discharged += left + nctrExtra;
+
+    // 3. criteria-led discharge push: patients ready within ~1.5 days
+    if (lv.push > 0) {
+      let need = lv.push;
+      for (let i = n - 1; i >= 0 && need > 0; i--) {
+        if (!cx[i] && rem[i] <= 1.5 && rX() < 0.85) { remove(i); need--; discharged++; }
+      }
+    }
+    // 4. virtual ward step-down: patients with 2+ days of care left
+    if (lv.vw > 0) {
+      let need = lv.vw;
+      for (let i = n - 1; i >= 0 && need > 0; i--) {
+        if (!cx[i] && rem[i] >= 2 && rX() < 0.5) { remove(i); need--; discharged++; }
+      }
+    }
+
+    // 5. arrivals and bed allocation
+    const cap = cap0 + lv.esc - lv.closed;
+    queue -= Math.round(queue * p.edAttrition);
+    const lamE = p.emergMean * p.dow[w] * runMult * lv.emergMult;
+    const nE = poissonFromZ(lamE, normal(rA), rA);
+    const elSched = (weekend ? p.electiveWeekend : p.electiveWeekday);
+    const nEl = stochRound(elSched * lv.electMult, rA);
+    const deferred = elSched - elSched * lv.electMult;
+
+    let free = Math.max(0, cap - (n + nctr));
+    const wantE = queue + nE;
+    const admitE = Math.min(free, wantE);
+    queue = wantE - admitE; free -= admitE;
+    const admitEl = Math.min(free, nEl);
+    const cancelled = nEl - admitEl;
+
+    for (let k = 0; k < admitE && n < maxN; k++) {
+      rem[n] = Math.exp(E.mu + E.s * normal(rL)); cx[n] = rL() < p.complexEmerg ? 1 : 0; n++;
+    }
+    for (let k = 0; k < admitEl && n < maxN; k++) {
+      rem[n] = Math.exp(El.mu + El.s * normal(rL)); cx[n] = rL() < p.complexElective ? 1 : 0; n++;
+    }
+
+    out[d - 1] = { inpatients: n + nctr, nctr, waiting: queue, cap, cancelled, deferred, discharged, admitted: admitE + admitEl, admittedE: admitE, admittedEl: admitEl };
+  }
+  return out;
+}
+
+// ---------- many runs + summary ----------
+function pct(sorted, q) {
+  if (!sorted.length) return 0;
+  const i = (sorted.length - 1) * q, lo = Math.floor(i), hi = Math.ceil(i);
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo);
+}
+
+function simulate(p, actions, opts) {
+  const H = opts.horizon, R = opts.runs, seed = opts.seed >>> 0, start = opts.startDate;
+  const runs = [];
+  for (let r = 0; r < R; r++) runs.push(runOnce(p, actions, H, start, r, seed));
+
+  const days = [];
+  for (let d = 0; d < H; d++) {
+    const dem = [], inp = [], wait = [], nc = [], occ = [];
+    let noBed = 0, canc = 0, defe = 0, over98 = 0, adm = 0;
+    const cap = runs[0][d].cap;
+    for (const run of runs) {
+      const s = run[d];
+      dem.push(s.inpatients + s.waiting); inp.push(s.inpatients); wait.push(s.waiting); nc.push(s.nctr);
+      occ.push(s.inpatients / s.cap);
+      if (s.waiting > 0) noBed++;
+      if (s.inpatients / s.cap > 0.98) over98++;
+      canc += s.cancelled; defe += s.deferred; adm += s.admitted;
+    }
+    [dem, inp, wait, nc, occ].forEach(a => a.sort((x, y) => x - y));
+    days.push({
+      date: addDays(start, d), cap,
+      demand: { p10: pct(dem, .1), p50: pct(dem, .5), p90: pct(dem, .9) },
+      inpatients: { p10: pct(inp, .1), p50: pct(inp, .5), p90: pct(inp, .9) },
+      waiting: { p50: pct(wait, .5), p90: pct(wait, .9), mean: wait.reduce((a, b) => a + b, 0) / R },
+      nctr: { p50: pct(nc, .5) },
+      occ: { p50: pct(occ, .5) },
+      pNoBed: noBed / R, pOver98: over98 / R,
+      cancelled: canc / R, deferred: defe / R, admitted: adm / R,
+    });
+  }
+  // run-level metrics
+  let anyNoBed = 0, waitDays = 0, peakOcc = 0, daysOver92 = 0, cancelled = 0, occSum = 0;
+  const peaks = [];
+  for (const run of runs) {
+    let a = false, pk = 0;
+    for (const s of run) {
+      if (s.waiting > 0) a = true;
+      waitDays += s.waiting;
+      const o = s.inpatients / s.cap; if (o > pk) pk = o;
+      if (o > 0.92) daysOver92++;
+      occSum += o;
+      cancelled += s.cancelled;
+    }
+    if (a) anyNoBed++;
+    peaks.push(pk);
+  }
+  peaks.sort((a, b) => a - b);
+  const deferredTotal = days.reduce((a, d) => a + d.deferred, 0);
+  return {
+    days,
+    summary: {
+      pAnyNoBed: anyNoBed / R,
+      nightsNoBed: days.reduce((a, d) => a + d.pNoBed, 0),
+      meanOcc: occSum / (R * H),
+      waitBedDays: waitDays / R,
+      peakOcc: pct(peaks, .5),
+      daysOver92: daysOver92 / R,
+      cancelled: cancelled / R,
+      deferred: deferredTotal,
+    },
+  };
+}
+
+if (typeof module !== 'undefined') module.exports = { simulate, runOnce, dowIndex, addDays, DEFAULT_PARAMS, ACTION_TYPES, actionLevers, lognormParams };
+
+</script>
+<script>
+(function () {
+'use strict';
+const $ = (s, el) => (el || document).querySelector(s);
+const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
+const today = (() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; })();
+const fmtDate = d => d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+const fmtDay = d => d.toLocaleDateString('en-GB', { weekday: 'short' });
+const fmtDm = d => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+const fmt0 = x => Math.round(x).toLocaleString('en-GB');
+const fmt1 = x => (Math.round(x * 10) / 10).toLocaleString('en-GB', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const pctTxt = (x, dp = 1) => (x * 100).toFixed(dp) + '%';
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const nightDate = d => addDays(today, d - 1); // night d (1-based) is the midnight that ends day d
+
+// ---------- state ----------
+let uid = 1;
+const mk = (type, start, days, value) => ({ id: uid++, type, start, days, value: value != null ? value : ACTION_TYPES[type].def, off: false });
+function exampleActions() {
+  let fri = 1;
+  for (let d = 1; d <= 7; d++) if (dowIndex(nightDate(d)) === 4) { fri = d; break; }
+  const pushStart = Math.max(1, fri - 1);
+  return [
+    mk('push', pushStart, fri - pushStart + 1, 8),
+    mk('escalation', fri, 4, 12),
+    mk('nctr', 1, 14, 3),
+    mk('surge', fri + 1, 10, 6),
+  ];
+}
+const state = {
+  params: Object.assign({}, DEFAULT_PARAMS, { dow: DEFAULT_PARAMS.dow.slice() }),
+  site: 'Demo General Hospital',
+  horizon: 14, runs: 500, seed: 20261118,
+  actions: exampleActions(),
+  boardDay: null, boardScen: 'act', tblScen: 'act',
+  calibrated: null,
+};
+const STORE = 'bedstate.v1';
+function save() {
+  try { localStorage.setItem(STORE, JSON.stringify({ day: today.toISOString().slice(0, 10), params: state.params, site: state.site, horizon: state.horizon, runs: state.runs, actions: state.actions, calibrated: state.calibrated })); } catch (e) { /* storage unavailable */ }
+}
+function load() {
+  try {
+    const s = JSON.parse(localStorage.getItem(STORE) || 'null');
+    if (!s) return;
+    if (s.params) state.params = Object.assign({}, DEFAULT_PARAMS, s.params);
+    if (s.site) state.site = s.site;
+    if ([7, 14, 21, 28].includes(s.horizon)) state.horizon = s.horizon;
+    if ([200, 500, 1000].includes(s.runs)) state.runs = s.runs;
+    if (s.calibrated) state.calibrated = s.calibrated;
+    if (s.day === today.toISOString().slice(0, 10) && Array.isArray(s.actions)) {
+      state.actions = s.actions.filter(a => ACTION_TYPES[a.type]).map(a => Object.assign({}, a, { id: uid++ }));
+    }
+  } catch (e) { /* ignore */ }
+}
+
+// ---------- routing ----------
+function route() {
+  const v = (location.hash || '#forecast').slice(1);
+  const view = ['forecast', 'calibrate', 'method'].includes(v) ? v : 'forecast';
+  $$('.view').forEach(el => el.classList.toggle('on', el.id === 'view-' + view));
+  $$('.tabs a').forEach(a => a.setAttribute('aria-current', a.dataset.view === view ? 'page' : 'false'));
+  if (view === 'forecast' && last) drawFan(last);
+}
+window.addEventListener('hashchange', route);
+
+// ---------- rail: inputs ----------
+function syncInputs() {
+  $$('[data-p]').forEach(el => { el.value = state.params[el.dataset.p]; });
+  $('#in-runs').value = String(state.runs);
+  $$('#horizonSeg button').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.h === state.horizon)));
+  $('#nowStamp').textContent = fmtDate(today) + ', 08:00';
+  $('#siteName').textContent = state.site;
+  $('#siteInput').value = state.site;
+}
+function dateOptions(sel) {
+  let h = '';
+  for (let d = 1; d <= state.horizon; d++) h += `<option value="${d}"${d === sel ? ' selected' : ''}>${fmtDate(nightDate(d))}</option>`;
+  if (sel > state.horizon) h += `<option value="${sel}" selected>${fmtDate(nightDate(sel))} (after window)</option>`;
+  return h;
+}
+function actCard(a) {
+  const t = ACTION_TYPES[a.type];
+  const kind = t.kind;
+  return `<div class="act ${kind === 'pressure' ? 'pressure' : ''} ${a.off ? 'off' : ''}" data-id="${a.id}">
+    <div class="act-head"><strong>${esc(t.label)}</strong>
+      <label class="switch" title="Include in forecast"><input type="checkbox" data-f="on" ${a.off ? '' : 'checked'} aria-label="Include ${esc(t.label)}">On</label>
+      <button class="icon-btn" type="button" data-f="del" aria-label="Remove ${esc(t.label)}">×</button></div>
+    <p class="act-blurb">${esc(t.blurb)}</p>
+    <div class="act-val"><input type="range" id="v-${a.id}" min="${t.min}" max="${t.max}" step="${t.step}" value="${a.value}" data-f="value" aria-label="${esc(t.label)}: ${esc(t.unit)}"><output for="v-${a.id}" class="num">${a.value}</output></div>
+    <div class="act-unit">${esc(t.unit)}</div>
+    <div class="act-when">
+      <div class="field"><label for="s-${a.id}">From night of</label><select id="s-${a.id}" data-f="start">${dateOptions(a.start)}</select></div>
+      <div class="field"><label for="d-${a.id}">For nights</label><input id="d-${a.id}" type="number" min="1" max="28" step="1" value="${a.days}" data-f="days"></div>
+    </div>
+    ${a.start > state.horizon ? '<div class="act-note">Starts after the forecast window, so it has no effect yet.</div>' : ''}
+  </div>`;
+}
+function renderActs() {
+  const acts = state.actions.filter(a => ACTION_TYPES[a.type].kind === 'action');
+  const pres = state.actions.filter(a => ACTION_TYPES[a.type].kind === 'pressure');
+  $('#actList').innerHTML = acts.length ? acts.map(actCard).join('') : '<div class="empty">No actions yet. Add one below to see its effect.</div>';
+  $('#presList').innerHTML = pres.length ? pres.map(actCard).join('') : '<div class="empty">No extra pressures. The forecast uses your usual demand pattern.</div>';
+  const chip = (k, t) => `<button type="button" class="chip ${t.kind === 'pressure' ? 'pressure' : ''}" data-add="${k}">+ ${esc(t.label)}</button>`;
+  $('#actChips').innerHTML = Object.entries(ACTION_TYPES).filter(([, t]) => t.kind === 'action').map(([k, t]) => chip(k, t)).join('');
+  $('#presChips').innerHTML = Object.entries(ACTION_TYPES).filter(([, t]) => t.kind === 'pressure').map(([k, t]) => chip(k, t)).join('');
+}
+function findAct(el) { const c = el.closest('.act'); return c ? state.actions.find(a => a.id === +c.dataset.id) : null; }
+
+function wireRail() {
+  const rail = $('.rail');
+  rail.addEventListener('input', e => {
+    const el = e.target;
+    if (el.dataset.p) {
+      const v = parseFloat(el.value);
+      if (!Number.isFinite(v)) return;
+      state.params[el.dataset.p] = Math.max(0, v);
+      schedule(); return;
+    }
+    const a = findAct(el); if (!a) return;
+    if (el.dataset.f === 'value') { a.value = +el.value; const o = el.parentElement.querySelector('output'); if (o) o.textContent = el.value; schedule(); }
+    if (el.dataset.f === 'days') { const v = parseInt(el.value, 10); if (v >= 1) { a.days = Math.min(28, v); schedule(); } }
+  });
+  rail.addEventListener('change', e => {
+    const el = e.target;
+    if (el.id === 'in-runs') { state.runs = +el.value; schedule(); return; }
+    const a = findAct(el); if (!a) return;
+    if (el.dataset.f === 'start') { a.start = +el.value; renderActs(); schedule(); }
+    if (el.dataset.f === 'on') { a.off = !el.checked; el.closest('.act').classList.toggle('off', a.off); schedule(); }
+  });
+  rail.addEventListener('click', e => {
+    const add = e.target.closest('[data-add]');
+    if (add) {
+      const t = add.dataset.add;
+      state.actions.push(mk(t, 1, Math.min(state.horizon, 7)));
+      renderActs(); schedule();
+      const cards = $$('.act'); const lastCard = cards.find(c => +c.dataset.id === uid - 1); if (lastCard) lastCard.querySelector('input[type=range]').focus();
+      return;
+    }
+    const del = e.target.closest('[data-f="del"]');
+    if (del) { const a = findAct(del); state.actions = state.actions.filter(x => x !== a); renderActs(); schedule(); return; }
+    const h = e.target.closest('#horizonSeg button');
+    if (h) { state.horizon = +h.dataset.h; if (state.boardDay != null && state.boardDay > state.horizon) state.boardDay = null; syncInputs(); renderActs(); schedule(); }
+  });
+  $('#resetScenario').addEventListener('click', () => {
+    state.params = Object.assign({}, DEFAULT_PARAMS, { dow: DEFAULT_PARAMS.dow.slice() });
+    state.calibrated = null; state.horizon = 14; state.actions = exampleActions(); state.boardDay = null;
+    syncInputs(); renderActs(); renderSettings(); schedule();
+  });
+}
+
+// ---------- compute ----------
+let timer = null, last = null;
+function schedule() { clearTimeout(timer); $('#busy').textContent = 'Updating…'; timer = setTimeout(recompute, 140); }
+function recompute() {
+  const p = state.params, H = state.horizon;
+  const opts = { horizon: H, runs: state.runs, seed: state.seed, startDate: today };
+  const live = state.actions.filter(a => !a.off);
+  const pressures = live.filter(a => ACTION_TYPES[a.type].kind === 'pressure');
+  const acts = live.filter(a => ACTION_TYPES[a.type].kind === 'action');
+  const t0 = performance.now();
+  const base = simulate(p, pressures, opts);
+  const withA = simulate(p, pressures.concat(acts), opts);
+  const iopts = Object.assign({}, opts, { runs: Math.min(state.runs, 300) });
+  const baseI = state.runs <= 300 ? base : simulate(p, pressures, iopts);
+  const impacts = acts.filter(a => a.start <= H).map(a => ({ a, r: simulate(p, pressures.concat([a]), iopts) }));
+  last = { base, withA, baseI, impacts, pressures, acts, live, ms: performance.now() - t0 };
+  render(last);
+  $('#busy').textContent = `${state.runs.toLocaleString('en-GB')} simulations · ${Math.round(last.ms)} ms`;
+  save();
+}
+
+// ---------- render ----------
+function riskiestNight(res) {
+  let best = 1, bp = -1;
+  res.base.days.forEach((d, i) => { if (d.pNoBed > bp + 1e-9) { bp = d.pNoBed; best = i + 1; } });
+  return best;
+}
+function render(res) {
+  if (state.boardDay == null || state.boardDay > state.horizon) state.autoDay = riskiestNight(res);
+  renderKpis(res); renderBoard(res); drawFan(res); renderRisk(res); renderImpact(res); renderTable(res); renderBrief(res); renderMethods(res);
+}
+
+function opelOcc(o) { return o > 0.98 ? 3 : o > 0.92 ? 2 : o > 0.85 ? 1 : 0; }
+function opelNctr(f) { return f > 0.20 ? 3 : f > 0.15 ? 2 : f > 0.10 ? 1 : 0; }
+const LVL_COL = ['var(--good)', 'var(--warning)', 'var(--serious)', 'var(--critical)'];
+const OCC_BAND = ['≤85%', '>85–92%', '>92–98%', '>98%'];
+const NCTR_BAND = ['≤10%', '>10–15%', '>15–20%', '>20%'];
+
+function boardState(res, day, scen) {
+  const p = state.params;
+  if (day === 0) {
+    return { inp: Math.round(p.occupied), nc: Math.round(p.nctrNow), wait: Math.round(p.waitingNow), waitP90: Math.round(p.waitingNow), esc: p.escalationOpen, closed: 0, cap: p.coreBeds + p.escalationOpen, pNoBed: p.waitingNow > 0 ? 1 : 0 };
+  }
+  const r = scen === 'act' ? res.withA : res.base;
+  const list = scen === 'act' ? res.pressures.concat(res.acts) : res.pressures;
+  const lv = actionLevers(list, day);
+  const d = r.days[day - 1];
+  return { inp: Math.round(d.inpatients.p50), nc: Math.round(d.nctr.p50), wait: Math.round(d.waiting.p50), waitP90: Math.round(d.waiting.p90), esc: p.escalationOpen + lv.esc, closed: lv.closed, cap: d.cap, pNoBed: d.pNoBed };
+}
+
+function renderBoard(res) {
+  const p = state.params;
+  const day = state.boardDay != null ? state.boardDay : state.autoDay;
+  const s = boardState(res, day, state.boardScen);
+  $$('#boardSeg button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.s === state.boardScen)));
+  const sc = $('#dayScrub'); sc.max = String(state.horizon); sc.value = String(day);
+  $('#scrubDate').textContent = day === 0 ? 'Now, 08:00' : fmtDate(nightDate(day));
+
+  const core = Math.max(0, Math.round(p.coreBeds));
+  const closed = Math.min(core, Math.round(s.closed));
+  const escN = Math.max(0, Math.round(s.esc));
+  const openN = core - closed + escN;
+  const acute = Math.max(0, s.inp - s.nc);
+  const occ = openN > 0 ? s.inp / openN : 0;
+  const over = Math.max(0, s.inp - openN);
+
+  // headline
+  const when = day === 0 ? 'Now' : (day === 1 ? 'Tonight' : fmtDate(nightDate(day)));
+  $('#heroEyebrow').textContent = (day === 0 ? 'Current bed state' : 'Midnight bed state, median simulation') + (state.boardDay == null && day !== 0 ? ' · riskiest night with no action' : '');
+  $('#heroTitle').innerHTML = `${esc(when)}: ${fmt0(s.inp)} <span class="of">in ${fmt0(openN)} open beds</span> · ${pctTxt(occ)}`;
+  const parts = [];
+  parts.push(`${fmt0(s.nc)} medically fit and waiting for discharge (${pctTxt(s.inp ? s.nc / s.inp : 0, 0)})`);
+  if (day === 0) parts.push(`${fmt0(s.wait)} waiting in ED`);
+  else parts.push(`${fmt0(s.wait)} waiting in ED (P90 ${fmt0(s.waitP90)})`, `${Math.round(s.pNoBed * 100)}% chance of no free bed`);
+  if (escN) parts.push(`${escN} escalation beds open`);
+  if (closed) parts.push(`${closed} beds closed`);
+  $('#heroSub').textContent = parts.join(' · ');
+  const oo = opelOcc(occ), on = opelNctr(s.inp ? s.nc / s.inp : 0);
+  $('#opel').innerHTML =
+    `<span class="opel-chip" title="OPEL 2024–26 acute parameter: G&A bed occupancy ${OCC_BAND[oo]}"><i class="lvl" style="background:${LVL_COL[oo]}"></i>Bed occupancy <b>${oo}</b> pts</span>` +
+    `<span class="opel-chip" title="OPEL 2024–26 acute parameter: patients with no criteria to reside ${NCTR_BAND[on]}"><i class="lvl" style="background:${LVL_COL[on]}"></i>NCTR <b>${on}</b> pts</span>`;
+
+  // board geometry
+  const W = 760, cols = 50, pitch = W / cols, cell = pitch - 3.4, r = 2.2;
+  let y = 18, svg = '';
+  const cellsAt = (n, y0) => Math.ceil(n / cols) * pitch + y0;
+  let fillIdx = 0; // order of filling across open beds: acute, nctr, free
+  const fillFor = () => {
+    const k = fillIdx++;
+    if (k < s.nc) return 'var(--nctr)';
+    if (k < s.nc + acute) return 'var(--accent)';
+    return null;
+  };
+  svg += `<text x="0" y="12" font-size="12" fill="var(--ink-2)" font-family="var(--font-body)">Core G&amp;A beds · ${fmt0(core)}${closed ? ` (${closed} closed)` : ''}</text>`;
+  for (let i = 0; i < core; i++) {
+    const cx = (i % cols) * pitch, cy = y + Math.floor(i / cols) * pitch;
+    if (i >= core - closed) {
+      svg += `<rect x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" width="${cell.toFixed(1)}" height="${cell.toFixed(1)}" rx="${r}" fill="url(#hatch)" stroke="var(--ink-3)" stroke-width="1"/>`;
+      continue;
+    }
+    const f = fillFor();
+    svg += f ? `<rect class="board-cell" x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" width="${cell.toFixed(1)}" height="${cell.toFixed(1)}" rx="${r}" fill="${f}"/>`
+             : `<rect class="board-cell" x="${(cx + .6).toFixed(1)}" y="${(cy + .6).toFixed(1)}" width="${(cell - 1.2).toFixed(1)}" height="${(cell - 1.2).toFixed(1)}" rx="${r}" fill="var(--free)" stroke="var(--ink-3)" stroke-width="1.2"/>`;
+  }
+  y = cellsAt(core, y) + 10;
+  if (escN > 0) {
+    svg += `<text x="0" y="${y + 12}" font-size="12" fill="var(--ink-2)" font-family="var(--font-body)">Escalation beds · ${escN}</text>`;
+    y += 18;
+    for (let i = 0; i < escN; i++) {
+      const cx = (i % cols) * pitch, cy = y + Math.floor(i / cols) * pitch;
+      const f = fillFor();
+      svg += f ? `<rect class="board-cell" x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" width="${cell.toFixed(1)}" height="${cell.toFixed(1)}" rx="${r}" fill="${f}" stroke="var(--ink)" stroke-width="1" stroke-dasharray="2 1.5"/>`
+               : `<rect class="board-cell" x="${(cx + .6).toFixed(1)}" y="${(cy + .6).toFixed(1)}" width="${(cell - 1.2).toFixed(1)}" height="${(cell - 1.2).toFixed(1)}" rx="${r}" fill="var(--free)" stroke="var(--ink-3)" stroke-width="1.2" stroke-dasharray="2 1.5"/>`;
+    }
+    y = cellsAt(escN, y) + 10;
+  }
+  const waiting = s.wait + over;
+  svg += `<text x="0" y="${y + 12}" font-size="12" fill="var(--ink-2)" font-family="var(--font-body)">Waiting in ED for a bed · ${fmt0(waiting)}${over ? ` (incl. ${over} over open beds)` : ''}</text>`;
+  y += 18;
+  const shown = Math.min(waiting, cols * 2);
+  if (waiting === 0) {
+    svg += `<text x="0" y="${y + 11}" font-size="12" fill="var(--ink-3)" font-family="var(--font-body)">None in the median simulation</text>`;
+    y += pitch;
+  } else {
+    for (let i = 0; i < shown; i++) {
+      const cx = (i % cols) * pitch + cell / 2, cy = y + Math.floor(i / cols) * pitch + cell / 2;
+      svg += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${(cell / 2).toFixed(1)}" fill="var(--critical)"/>`;
+    }
+    if (waiting > shown) svg += `<text x="${W}" y="${y + 2 * pitch + 12}" font-size="12" text-anchor="end" fill="var(--ink-2)">+${waiting - shown} more</text>`;
+    y = cellsAt(shown, y) + (waiting > shown ? 16 : 0);
+  }
+  const hatch = `<defs><pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="4" height="4" fill="var(--surface-2)"/><line x1="0" y1="0" x2="0" y2="4" stroke="var(--ink-3)" stroke-width="1.5"/></pattern></defs>`;
+  const b = $('#board');
+  b.innerHTML = `<svg viewBox="0 0 ${W} ${Math.ceil(y + 4)}" xmlns="http://www.w3.org/2000/svg">${hatch}${svg}</svg>`;
+  b.setAttribute('aria-label', `Bed board for ${when}: ${s.inp} patients in ${openN} open beds, ${s.nc} with no criteria to reside, ${waiting} waiting in ED.`);
+}
+
+function kpiTile(label, val, unit, baseVal, fmt, lowerIsBetter, note) {
+  const d = val - baseVal;
+  const same = Math.abs(d) < (fmt === 'pct' ? 0.0005 : 0.05);
+  const good = lowerIsBetter ? d < 0 : d > 0;
+  const f = x => fmt === 'pct' ? pctTxt(x) : fmt === 'one' ? fmt1(x) : fmt0(x);
+  const df = x => fmt === 'pct' ? (Math.abs(x) * 100).toFixed(1) + ' pts' : fmt === 'one' ? fmt1(Math.abs(x)) : fmt0(Math.abs(x));
+  return `<div class="kpi"><div class="lab">${label}</div>
+    <div class="val num">${f(val)}${unit ? ` <small>${unit}</small>` : ''}</div>
+    <div class="cmp">${same ? 'Same as no action' : `<span class="delta ${good ? 'good' : 'bad'}">${good ? '▼' : '▲'} ${df(d)}</span> vs ${f(baseVal)} with no action`}</div>
+    ${note ? `<div class="cmp muted">${note}</div>` : ''}</div>`;
+}
+function renderKpis(res) {
+  const a = res.withA.summary, b = res.base.summary, H = state.horizon;
+  $('#kpis').innerHTML =
+    kpiTile(`Nights with no free bed, next ${H}`, a.nightsNoBed, 'expected', b.nightsNoBed, 'one', true) +
+    kpiTile('Patient-nights waiting in ED for a bed', a.waitBedDays, '', b.waitBedDays, 'int', true) +
+    kpiTile('Average G&amp;A occupancy', a.meanOcc, '', b.meanOcc, 'pct', true, `${fmt1(a.daysOver92)} of ${H} nights above 92%`) +
+    kpiTile('Elective admissions lost', a.cancelled + a.deferred, '', b.cancelled + b.deferred, 'int', true, `${fmt0(a.deferred)} deferred, ${fmt0(a.cancelled)} cancelled on the day`);
+}
+
+// ---------- fan chart ----------
+function niceStep(range, target) {
+  const raw = range / target, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const n = raw / mag; return (n < 1.5 ? 1 : n < 3 ? 2 : n < 7 ? 5 : 10) * mag;
+}
+function drawFan(res) {
+  const box = $('#fanBox'); if (!box.offsetParent && box.querySelector('svg')) return;
+  const p = state.params, H = state.horizon;
+  const W = 760, Ht = 300, m = { l: 46, r: 92, t: 14, b: 34 };
+  const iw = W - m.l - m.r, ih = Ht - m.t - m.b;
+  const now = { dem: p.occupied + p.waitingNow, cap: p.coreBeds + p.escalationOpen };
+  const ser = sc => [{ p10: now.dem, p50: now.dem, p90: now.dem, cap: now.cap }].concat(sc.days.map(d => ({ p10: d.demand.p10, p50: d.demand.p50, p90: d.demand.p90, cap: d.cap })));
+  const A = ser(res.withA), B = ser(res.base);
+  let lo = Infinity, hi = -Infinity;
+  for (const s of A.concat(B)) { lo = Math.min(lo, s.p10, s.cap); hi = Math.max(hi, s.p90, s.cap); }
+  const pad = Math.max(8, (hi - lo) * .08);
+  const step = niceStep(hi - lo + 2 * pad, 5);
+  lo = Math.floor((lo - pad) / step) * step; hi = Math.ceil((hi + pad) / step) * step;
+  const x = i => m.l + (i / H) * iw, y = v => m.t + ih - ((v - lo) / (hi - lo)) * ih;
+  let g = '';
+  for (let v = lo; v <= hi + 1e-9; v += step) {
+    g += `<line x1="${m.l}" x2="${m.l + iw}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" stroke="var(--line)" stroke-width="1"/>`;
+    g += `<text x="${m.l - 8}" y="${(y(v) + 4).toFixed(1)}" text-anchor="end" font-size="11.5" fill="var(--ink-3)" class="num">${fmt0(v)}</text>`;
+  }
+  // weekend shading + x labels
+  for (let i = 1; i <= H; i++) {
+    const dt = nightDate(i), w = dowIndex(dt);
+    if (w >= 5) g += `<rect x="${(x(i) - iw / H / 2).toFixed(1)}" y="${m.t}" width="${(iw / H).toFixed(1)}" height="${ih}" fill="var(--surface-2)"/>`;
+  }
+  // redraw gridlines over shading lightly
+  const every = H <= 7 ? 1 : H <= 14 ? 2 : H <= 21 ? 3 : 4;
+  let xl = `<text x="${x(0)}" y="${m.t + ih + 18}" text-anchor="middle" font-size="11.5" fill="var(--ink-3)">Now</text>`;
+  for (let i = every; i <= H; i += every) {
+    const dt = nightDate(i);
+    xl += `<text x="${x(i).toFixed(1)}" y="${m.t + ih + 18}" text-anchor="middle" font-size="11.5" fill="var(--ink-3)">${fmtDay(dt)} ${dt.getDate()}</text>`;
+  }
+  const band = (S, fill) => {
+    let d = S.map((s, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(s.p90).toFixed(1)}`).join('');
+    for (let i = S.length - 1; i >= 0; i--) d += `L${x(i).toFixed(1)},${y(S[i].p10).toFixed(1)}`;
+    return `<path d="${d}Z" fill="${fill}"/>`;
+  };
+  const line = (S, key, stroke, dash, w) => `<path d="${S.map((s, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(s[key]).toFixed(1)}`).join('')}" fill="none" stroke="${stroke}" stroke-width="${w || 2}" ${dash ? `stroke-dasharray="${dash}"` : ''} stroke-linejoin="round" stroke-linecap="round"/>`;
+  const stepLine = (S, stroke, dash) => {
+    let d = `M${x(0).toFixed(1)},${y(S[0].cap).toFixed(1)}`;
+    for (let i = 1; i < S.length; i++) { const xm = (x(i - 1) + x(i)) / 2; d += `L${xm.toFixed(1)},${y(S[i - 1].cap).toFixed(1)}L${xm.toFixed(1)},${y(S[i].cap).toFixed(1)}`; }
+    d += `L${x(S.length - 1).toFixed(1)},${y(S[S.length - 1].cap).toFixed(1)}`;
+    return `<path d="${d}" fill="none" stroke="${stroke}" stroke-width="1.5" ${dash ? `stroke-dasharray="${dash}"` : ''}/>`;
+  };
+  const capDiffers = A.some((s, i) => s.cap !== B[i].cap);
+  let marks = band(B, 'var(--base-soft)') + band(A, 'var(--accent-soft)');
+  if (capDiffers) marks += stepLine(B, 'var(--ink-3)', '3 3');
+  marks += stepLine(A, 'var(--ink)');
+  marks += line(B, 'p50', 'var(--base)', '5 4') + line(A, 'p50', 'var(--accent)');
+  // end labels with simple collision handling
+  const ends = [
+    { t: 'No action', v: B[H].p50, c: 'var(--ink-2)' },
+    { t: 'With actions', v: A[H].p50, c: 'var(--ink)' },
+    { t: 'Open beds', v: A[H].cap, c: 'var(--ink-2)' },
+  ].map(e => Object.assign(e, { yy: y(e.v) })).sort((a, b) => a.yy - b.yy);
+  for (let i = 1; i < ends.length; i++) if (ends[i].yy - ends[i - 1].yy < 14) ends[i].yy = ends[i - 1].yy + 14;
+  let lab = '';
+  ends.forEach(e => {
+    lab += `<line x1="${x(H) + 3}" x2="${x(H) + 10}" y1="${y(e.v).toFixed(1)}" y2="${(e.yy - 4).toFixed(1)}" stroke="var(--line)"/>`;
+    lab += `<text x="${x(H) + 12}" y="${e.yy.toFixed(1)}" font-size="12" fill="${e.c}" font-weight="700">${e.t}</text>`;
+  });
+  const dots = `<circle cx="${x(H)}" cy="${y(A[H].p50)}" r="4" fill="var(--accent)" stroke="var(--surface)" stroke-width="2"/>`;
+  const svg = `<svg viewBox="0 0 ${W} ${Ht}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Fan chart of patients needing a bed over ${H} nights, with and without actions">
+    ${g}${marks}${dots}${xl}${lab}
+    <line id="cross" x1="0" x2="0" y1="${m.t}" y2="${m.t + ih}" stroke="var(--ink-3)" stroke-width="1" visibility="hidden"/>
+    <circle id="dotA" r="4.5" fill="var(--accent)" stroke="var(--surface)" stroke-width="2" visibility="hidden"/>
+    <circle id="dotB" r="4.5" fill="var(--base)" stroke="var(--surface)" stroke-width="2" visibility="hidden"/>
+    <rect id="hit" x="${m.l - 10}" y="${m.t}" width="${iw + 20}" height="${ih}" fill="transparent" style="cursor:crosshair"/>
+  </svg>`;
+  const tip = $('#fanTip');
+  box.innerHTML = svg; box.appendChild(tip);
+  const svgEl = box.querySelector('svg'), hit = svgEl.querySelector('#hit');
+  const cross = svgEl.querySelector('#cross'), dA = svgEl.querySelector('#dotA'), dB = svgEl.querySelector('#dotB');
+  const idxAt = ev => {
+    const r = svgEl.getBoundingClientRect();
+    const px = (ev.clientX - r.left) * (W / r.width);
+    return Math.max(0, Math.min(H, Math.round((px - m.l) / iw * H)));
+  };
+  const show = (i, ev) => {
+    cross.setAttribute('x1', x(i)); cross.setAttribute('x2', x(i)); cross.setAttribute('visibility', 'visible');
+    dA.setAttribute('cx', x(i)); dA.setAttribute('cy', y(A[i].p50)); dA.setAttribute('visibility', 'visible');
+    dB.setAttribute('cx', x(i)); dB.setAttribute('cy', y(B[i].p50)); dB.setAttribute('visibility', 'visible');
+    const da = i ? res.withA.days[i - 1] : null, db = i ? res.base.days[i - 1] : null;
+    const occA = A[i].cap ? (i ? da.inpatients.p50 : p.occupied) / A[i].cap : 0;
+    tip.innerHTML = `<h4>${i ? fmtDate(nightDate(i)) + ', midnight' : 'Now, 08:00'}</h4><table>
+      <tr><td><span class="key" style="background:var(--accent)"></span>With actions</td><td>${fmt0(A[i].p50)}${i ? ` <span class="muted">(${fmt0(A[i].p10)}–${fmt0(A[i].p90)})</span>` : ''}</td></tr>
+      <tr><td><span class="key dash"></span>No action</td><td>${fmt0(B[i].p50)}${i ? ` <span class="muted">(${fmt0(B[i].p10)}–${fmt0(B[i].p90)})</span>` : ''}</td></tr>
+      <tr><td><span class="key" style="background:var(--ink)"></span>Open beds</td><td>${fmt0(A[i].cap)}${capDiffers && A[i].cap !== B[i].cap ? ` <span class="muted">(${fmt0(B[i].cap)} no action)</span>` : ''}</td></tr>
+      ${i ? `<tr><td>Occupancy, with actions</td><td>${pctTxt(da.occ.p50)}</td></tr>
+      <tr><td>No free bed, with / without</td><td>${Math.round(da.pNoBed * 100)}% / ${Math.round(db.pNoBed * 100)}%</td></tr>` : `<tr><td>Occupancy</td><td>${pctTxt(occA)}</td></tr>`}
+      </table>`;
+    tip.style.display = 'block';
+    const br = box.getBoundingClientRect(), sr = svgEl.getBoundingClientRect();
+    const px = sr.left - br.left + x(i) * (sr.width / W);
+    const tw = tip.offsetWidth;
+    tip.style.left = Math.max(0, Math.min(br.width - tw, px + (px + 16 + tw > br.width ? -tw - 16 : 16))) + 'px';
+    tip.style.top = '8px';
+  };
+  const hide = () => { tip.style.display = 'none'; [cross, dA, dB].forEach(el => el.setAttribute('visibility', 'hidden')); };
+  hit.addEventListener('pointermove', ev => show(idxAt(ev), ev));
+  hit.addEventListener('pointerleave', hide);
+  hit.addEventListener('click', ev => { state.boardDay = idxAt(ev); renderBoard(last); renderRisk(last); });
+}
+
+// ---------- risk strip ----------
+const RAMP = ['#cde2fb', '#b7d3f6', '#9ec5f4', '#86b6ef', '#6da7ec', '#5598e7', '#3987e5', '#2a78d6', '#256abf', '#1c5cab', '#184f95', '#104281', '#0d366b'];
+function rampCol(p) { const i = Math.min(RAMP.length - 1, Math.max(0, Math.round(p * (RAMP.length - 1)))); return { bg: RAMP[i], fg: i >= 6 ? '#ffffff' : '#0b0b0b' }; }
+function renderRisk(res) {
+  const H = state.horizon, sel = state.boardDay != null ? state.boardDay : state.autoDay;
+  const cell = (p, i) => {
+    if (p < 0.005) return `<div class="risk-cell ${i === sel ? 'sel' : ''}" data-day="${i}" style="background:var(--surface-2);color:var(--ink-3)" title="${fmtDate(nightDate(i))}: under 1%">0</div>`;
+    const c = rampCol(p);
+    return `<div class="risk-cell ${i === sel ? 'sel' : ''}" data-day="${i}" style="background:${c.bg};color:${c.fg}" title="${fmtDate(nightDate(i))}: ${Math.round(p * 100)}%">${Math.round(p * 100)}</div>`;
+  };
+  let hdr = '<div class="risk-row"><span></span>';
+  for (let i = 1; i <= H; i++) { const d = nightDate(i); hdr += `<div class="risk-hdr"><b>${fmtDay(d).slice(0, 2)}</b><br>${d.getDate()}</div>`; }
+  hdr += '</div>';
+  let rb = '<div class="risk-row"><span class="rl">No action</span>', ra = '<div class="risk-row"><span class="rl">With actions</span>';
+  res.base.days.forEach((d, i) => { rb += cell(d.pNoBed, i + 1); });
+  res.withA.days.forEach((d, i) => { ra += cell(d.pNoBed, i + 1); });
+  const el = $('#risk'); el.style.setProperty('--n', H);
+  el.innerHTML = hdr + rb + '</div>' + ra + '</div>';
+  $('#riskScale').innerHTML = RAMP.map(c => `<i style="background:${c}"></i>`).join('');
+}
+
+// ---------- impact ----------
+function describeWhen(a) {
+  const end = a.start + a.days - 1;
+  return a.days === 1 ? fmtDm(nightDate(a.start)) : `${fmtDm(nightDate(a.start))} – ${fmtDm(nightDate(Math.min(end, state.horizon)))}`;
+}
+function actValueTxt(a) { const t = ACTION_TYPES[a.type]; return t.unit.charAt(0) === '%' ? `${a.value}${t.unit}` : `${a.value} ${t.unit}`; }
+const shortLabel = t => ACTION_TYPES[t].label.replace(/\s*\(.*\)$/, '').toLowerCase();
+function renderImpact(res) {
+  const b = res.baseI.summary;
+  const rows = res.impacts.map(({ a, r }) => ({ a, saved: b.waitBedDays - r.summary.waitBedDays, nights: b.nightsNoBed - r.summary.nightsNoBed, occ: b.meanOcc - r.summary.meanOcc, lost: (r.summary.cancelled + r.summary.deferred) - (b.cancelled + b.deferred) }))
+    .sort((x, y) => y.saved - x.saved);
+  if (!rows.length) { $('#impact').innerHTML = '<div class="empty">Switch on or add an action to compare what each one buys you.</div>'; return; }
+  const mx = Math.max(1, ...rows.map(r => r.saved));
+  $('#impact').innerHTML = `<div class="muted" style="font-size:12.5px">Bar length: patient-nights waiting in ED avoided over the ${state.horizon} nights</div>` + rows.map(r => `
+    <div class="imp-row">
+      <div class="imp-name">${esc(ACTION_TYPES[r.a.type].label)}<small>${esc(actValueTxt(r.a))} · ${esc(describeWhen(r.a))}</small></div>
+      <div class="imp-bar"><div class="imp-track"><div class="imp-fill" style="width:${(Math.max(0, r.saved) / mx * 100).toFixed(1)}%"></div></div><span class="imp-val">${r.saved >= 0 ? '' : '−'}${fmt0(Math.abs(r.saved))}</span></div>
+      <div class="imp-meta">${fmt1(Math.max(0, r.nights))} fewer nights with no free bed · occupancy ${r.occ >= 0 ? '−' : '+'}${(Math.abs(r.occ) * 100).toFixed(1)} pts${r.lost > 0.5 ? ` · ${fmt0(r.lost)} more electives lost` : r.lost < -0.5 ? ` · ${fmt0(-r.lost)} fewer elective cancellations` : ''}</div>
+    </div>`).join('');
+}
+
+// ---------- table ----------
+function renderTable(res) {
+  const r = state.tblScen === 'act' ? res.withA : res.base;
+  $$('#tblSeg button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.s === state.tblScen)));
+  let h = `<thead><tr><th>Night</th><th>Open beds</th><th>Inpatients</th><th>Occupancy</th><th>NCTR</th><th>Waiting in ED</th><th>Waiting P90</th><th>No free bed</th><th>Electives lost</th><th>OPEL occ. pts</th></tr></thead><tbody>`;
+  r.days.forEach((d, i) => {
+    const w = dowIndex(d.date) >= 5, oo = opelOcc(d.occ.p50);
+    h += `<tr class="${w ? 'wkend' : ''}"><td>${fmtDate(d.date)}</td><td>${fmt0(d.cap)}</td><td>${fmt0(d.inpatients.p50)}</td><td>${pctTxt(d.occ.p50)}</td><td>${fmt0(d.nctr.p50)}</td><td>${fmt0(d.waiting.p50)}</td><td>${fmt0(d.waiting.p90)}</td><td>${Math.round(d.pNoBed * 100)}%</td><td>${fmt1(d.cancelled + d.deferred)}</td><td><span class="pill"><i class="lvl" style="background:${LVL_COL[oo]}"></i>${oo}</span></td></tr>`;
+  });
+  $('#daily').innerHTML = h + '</tbody>';
+}
+
+// ---------- brief ----------
+function renderBrief(res) {
+  const a = res.withA.summary, b = res.base.summary, H = state.horizon, p = state.params;
+  const first = fmtDate(nightDate(1)), lastD = fmtDate(nightDate(H));
+  const occNow = p.occupied / (p.coreBeds + p.escalationOpen);
+  const lines = [];
+  lines.push(`${state.site} · G&A bed state forecast, ${first} to ${lastD} (${H} nights, ${state.runs} simulations)`);
+  lines.push(`Now: ${fmt0(p.occupied)} patients in ${fmt0(p.coreBeds + p.escalationOpen)} open beds (${pctTxt(occNow)}), ${fmt0(p.nctrNow)} with no criteria to reside, ${fmt0(p.waitingNow)} waiting in ED.`);
+  if (res.pressures.length) lines.push('Pressures assumed: ' + res.pressures.map(x => `${shortLabel(x.type)} (${actValueTxt(x)}, ${describeWhen(x)})`).join('; ') + '.');
+  lines.push(`No action: ${fmt1(b.nightsNoBed)} nights expected with no free bed, ${fmt0(b.waitBedDays)} patient-nights waiting in ED, average occupancy ${pctTxt(b.meanOcc)}.`);
+  if (res.acts.length) {
+    lines.push(`With ${res.acts.length} action${res.acts.length > 1 ? 's' : ''}: ${fmt1(a.nightsNoBed)} nights, ${fmt0(a.waitBedDays)} patient-nights, average occupancy ${pctTxt(a.meanOcc)}.`);
+    lines.push('Actions: ' + res.acts.map(x => `${shortLabel(x.type)} (${actValueTxt(x)}, ${describeWhen(x)})`).join('; ') + '.');
+    const top = res.impacts.map(({ a: x, r }) => ({ x, s: res.baseI.summary.waitBedDays - r.summary.waitBedDays })).sort((m, n) => n.s - m.s)[0];
+    if (top && top.s > 0.5) lines.push(`Biggest single lever: ${shortLabel(top.x.type)}, about ${fmt0(top.s)} fewer patient-nights waiting in ED on its own.`);
+  } else lines.push('No actions switched on.');
+  const risky = res.withA.days.map((d, i) => ({ d, i })).filter(o => o.d.pNoBed >= 0.3).map(o => fmtDate(o.d.date));
+  if (risky.length) lines.push(`Nights still at 30% or higher risk of no free bed: ${risky.join(', ')}.`);
+  lines.push('Model forecast from a simulation; check against local intelligence before acting.');
+  $('#brief').value = lines.join('\n');
+}
+
+// ---------- methods ----------
+function renderMethods(res) {
+  const p = state.params, d7 = Math.min(7, state.horizon) - 1;
+  const E = lognormParams(p.losEmerg, p.losCV);
+  const medStay = Math.exp(E.mu), p90Stay = Math.exp(E.mu + 1.2816 * E.s);
+  const residMean = p.losEmerg * (1 + p.losCV * p.losCV) / 2;
+  const lamTot = res.base.days.reduce((s, d) => s + d.admitted, 0) / res.base.days.length;
+  const Lmean = res.base.days.reduce((s, d) => s + d.inpatients.p50, 0) / res.base.days.length;
+  const W = Lmean / Math.max(1e-9, lamTot);
+  const bandW = res.withA.days[d7].demand.p90 - res.withA.days[d7].demand.p10;
+  const mon = p.emergMean * p.dow[0], sat = p.emergMean * p.dow[5];
+  const nctrShare = p.occupied ? p.nctrNow / p.occupied : 0;
+  const occNow = p.occupied / (p.coreBeds + p.escalationOpen);
+  const cards = [
+    { t: 'Patient-level Monte Carlo simulation', why: 'Near capacity, crises come from chance clusters of admissions and long stays. An average forecast hides them; simulation shows how often they happen.', how: `Each simulation tracks every patient night by night for ${state.horizon} nights. The forecast repeats this ${state.runs} times and reports the median, the 10th–90th percentile band and the share of simulations with no free bed.`, live: `On night ${d7 + 1} the 80% band spans ${fmt0(bandW)} beds. With no action, average occupancy is ${pctTxt(res.base.summary.meanOcc)} and ${fmt1(res.base.summary.nightsNoBed)} nights are expected with no free bed.`, cite: 'Bagust, Place & Posnett (1999); Harrison, Shafer & Mackay (2005); Law (2015).' },
+    { t: 'Lognormal length of stay', why: 'Hospital stays are right-skewed: most patients stay a few days, a few stay weeks. A single average would understate how long beds stay blocked.', how: `Time to medically ready is drawn from a lognormal with the mean and coefficient of variation in Model settings (emergency mean ${fmt1(p.losEmerg)} days, CV ${p.losCV}).`, live: `Emergency stays: median ${fmt1(medStay)} days, 1 in 10 longer than ${fmt1(p90Stay)} days.`, cite: 'Marshall, Vasilakis & El-Darzi (2005).' },
+    { t: 'Remaining stay of patients already in beds', why: 'Patients in a bed today are a length-biased sample: long stayers are more likely to be there when you count. Treating them like new admissions would release beds too fast.', how: 'Their full stay is drawn from the length-biased lognormal (log-mean shifted by σ²), and a uniform share of it is taken as already used.', live: `Mean remaining stay of current patients ≈ ${fmt1(residMean)} days, against ${fmt1(p.losEmerg)} days for a new emergency admission.`, cite: 'Feller (1971), inspection paradox in renewal processes.' },
+    { t: "Little's law", why: 'Average occupancy, admissions per day and average stay are tied together. This is the check that the model and your history describe the same hospital.', how: 'Calibration uses L = λW on your history to get the average stay, then tunes the emergency stay so the simulated long-run occupancy matches L.', live: `In the no-action forecast λ ≈ ${fmt1(lamTot)} admissions a day and L ≈ ${fmt0(Lmean)} inpatients, so W ≈ ${fmt1(W)} days in hospital, including waits for discharge.`, cite: 'Little (1961).' },
+    { t: 'Poisson arrivals with weekday pattern', why: 'Emergency admissions are many independent decisions, so day-to-day counts vary like a Poisson process. Mondays run higher than weekends.', how: `Each night's emergency admissions are Poisson with mean = daily average × day-of-week factor × a per-simulation demand level (${Math.round(p.demandCV * 100)}% uncertainty). Large means use the normal approximation; small means use Knuth's method; normals use the Box–Muller transform.`, live: `Expected emergency admissions: Monday ${fmt0(mon)}, Saturday ${fmt0(sat)}.`, cite: 'Law (2015); Knuth (1997); Box & Muller (1958).' },
+    { t: 'Discharge flow and no-criteria-to-reside pool', why: 'In English hospitals fewer patients go home at weekends, and medically fit patients needing support wait for onward care. Both drive Monday bed crunches.', how: `Ready patients needing no support go home with a daily chance that depends on the day (weekday ${Math.round(p.dischargeWeekday * 100)}%, Saturday ${Math.round(p.dischargeSat * 100)}%, Sunday ${Math.round(p.dischargeSun * 100)}%). ${Math.round(p.complexEmerg * 100)}% of emergency patients join the NCTR pool instead, which empties at ${Math.round(p.nctrRateWeekday * 100)}% a weekday.`, live: `${fmt0(p.nctrNow)} patients (${pctTxt(nctrShare)}) currently have no criteria to reside.`, cite: 'NHS England acute discharge situation report (definitions of NCTR).' },
+    { t: 'OPEL bed occupancy and NCTR scores', why: 'Site teams escalate using OPEL. Scoring the forecast on the same bands makes it read like the morning bed meeting.', how: 'Occupancy points: ≤85% 0, >85–92% 1, >92–98% 2, >98% 3. NCTR points: ≤10% 0, >10–15% 1, >15–20% 2, >20% 3. These are 2 of the 9 acute parameters, so the app never shows a full OPEL level.', live: `Now: occupancy ${pctTxt(occNow)} scores ${opelOcc(occNow)}, NCTR ${pctTxt(nctrShare)} scores ${opelNctr(nctrShare)}.`, cite: 'NHS England (2024) Integrated OPEL framework 2024 to 2026, Appendix B.' },
+    { t: 'Occupancy reference points', why: 'Two thresholds frame the forecast: the occupancy above which bed crises become frequent, and the national ambition for G&A occupancy.', how: 'Average occupancy and nights above 92% are reported for each scenario; 85% marks the boundary of OPEL occupancy points.', live: `With actions, ${fmt1(res.withA.summary.daysOver92)} of ${state.horizon} nights are expected above 92% (no action: ${fmt1(res.base.summary.daysOver92)}).`, cite: 'Bagust et al. (1999) for 85%; NHS England (2023) UEC recovery plan for 92%.' },
+    { t: 'Common random numbers', why: 'Comparing two noisy simulations can show differences that are only noise. Using the same random draws in each scenario isolates the effect of the actions.', how: 'Every simulation, night and process (discharges, NCTR, arrivals, stays, action selection) has its own seeded mulberry32 stream, so the no-action and with-action runs see the same patients and arrivals.', live: `Seed ${state.seed}. Action effects in "What each action buys you" use ${Math.min(state.runs, 300)} paired simulations each.`, cite: 'Law (2015), variance reduction; mulberry32 generator (T. Ettinger, public domain).' },
+  ];
+  $('#methods').innerHTML = cards.map(c => `<div class="card method"><h3>${esc(c.t)}</h3><dl>
+    <dt>Why</dt><dd>${esc(c.why)}</dd><dt>How</dt><dd>${esc(c.how)}</dd><dt>In this forecast</dt><dd class="live">${esc(c.live)}</dd></dl>
+    <div class="cite">${esc(c.cite)}</div></div>`).join('');
+}
+const REFS = [
+  ['Bagust A, Place M, Posnett JW. Dynamics of bed use in accommodating emergency admissions: stochastic simulation model. BMJ 1999;319:155–158.', 'https://pubmed.ncbi.nlm.nih.gov/10406748/'],
+  ['Harrison GW, Shafer A, Mackay M. Modelling variability in hospital bed occupancy. Health Care Manag Sci 2005;8(4):325–334.', 'https://pubmed.ncbi.nlm.nih.gov/16379415/'],
+  ['Marshall A, Vasilakis C, El-Darzi E. Length of stay-based patient flow models: recent developments and future directions. Health Care Manag Sci 2005;8(3):213–220.', 'https://pubmed.ncbi.nlm.nih.gov/16134434/'],
+  ['Little JDC. A proof for the queuing formula L = λW. Operations Research 1961;9(3):383–387.', null],
+  ['Feller W. An Introduction to Probability Theory and Its Applications, Vol. II, 2nd ed. Wiley, 1971.', null],
+  ['Law AM. Simulation Modeling and Analysis, 5th ed. McGraw-Hill, 2015.', null],
+  ['Knuth DE. The Art of Computer Programming, Vol. 2: Seminumerical Algorithms, 3rd ed. Addison-Wesley, 1997.', null],
+  ['Box GEP, Muller ME. A note on the generation of random normal deviates. Ann Math Stat 1958;29(2):610–611.', null],
+  ['NHS England. Integrated operational pressures escalation levels (OPEL) framework 2024 to 2026, Appendix B: acute parameters.', 'https://www.england.nhs.uk/publication/integrated-opel-framework-2024-to-2026/'],
+  ['NHS England. Delivery plan for recovering urgent and emergency care services. January 2023.', 'https://www.england.nhs.uk/publication/delivery-plan-for-recovering-urgent-and-emergency-care-services/'],
+  ['NHS England. Acute discharge situation report (no criteria to reside).', 'https://www.england.nhs.uk/statistics/statistical-work-areas/discharge-delays/acute-discharge-situation-report/'],
+  ['NHS England. Bed availability and occupancy (KH03).', 'https://www.england.nhs.uk/statistics/statistical-work-areas/bed-availability-and-occupancy-kh03/'],
+];
+function renderRefs() {
+  $('#refs').innerHTML = REFS.map(([t, u]) => `<li>${esc(t)}${u ? ` <a href="${u}" target="_blank" rel="noopener">Link</a>` : ''}</li>`).join('');
+}
+
+// ---------- settings ----------
+const SETTINGS = [
+  { h: 'Demand', f: [
+    ['emergMean', 'Emergency admissions per day', 1, 0.1],
+    ['electiveWeekday', 'Elective inpatients per weekday', 1, 0.1],
+    ['electiveWeekend', 'Elective inpatients per weekend day', 1, 0.1],
+    ['demandCV', 'Demand uncertainty (%)', 100, 1],
+  ] },
+  { h: 'Length of stay to medically ready', f: [
+    ['losEmerg', 'Emergency mean (days)', 1, 0.1],
+    ['losElective', 'Elective mean (days)', 1, 0.1],
+    ['losCV', 'Variability (coefficient of variation)', 1, 0.05],
+  ] },
+  { h: 'Discharge', f: [
+    ['complexEmerg', 'Emergency patients needing supported discharge (%)', 100, 1],
+    ['complexElective', 'Elective patients needing supported discharge (%)', 100, 1],
+    ['dischargeWeekday', 'Ready patients discharged same day, weekday (%)', 100, 1],
+    ['dischargeSat', 'Same, Saturday (%)', 100, 1],
+    ['dischargeSun', 'Same, Sunday (%)', 100, 1],
+    ['nctrRateWeekday', 'NCTR patients leaving per weekday (%)', 100, 1],
+    ['nctrRateWeekend', 'NCTR patients leaving per weekend day (%)', 100, 1],
+    ['edAttrition', 'ED waiters leaving the queue per day (%)', 100, 1],
+  ] },
+];
+const DOWN = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+function renderSettings() {
+  const p = state.params;
+  let h = '';
+  SETTINGS.forEach(g => {
+    h += `<div class="set-group"><h3>${g.h}</h3><div class="fields">`;
+    g.f.forEach(([k, lab, sc, st]) => { const v = Math.round(p[k] * sc * 1000) / 1000; h += `<div class="field"><label for="set-${k}">${lab}</label><input id="set-${k}" type="number" step="${st}" min="0" value="${v}" data-set="${k}" data-sc="${sc}"></div>`; });
+    h += '</div>';
+    if (g.h === 'Demand') {
+      h += `<div style="margin-top:10px" class="field"><label>Emergency day-of-week factors (1.00 = average day)</label></div><div class="dow">`;
+      DOWN.forEach((d, i) => { h += `<div class="field"><label for="dow-${i}">${d}</label><input id="dow-${i}" type="number" step="0.01" min="0" value="${p.dow[i].toFixed(2)}" data-dow="${i}"></div>`; });
+      h += '</div>';
+    }
+    h += '</div>';
+  });
+  h += `<div class="set-group"><div class="fields"><div class="field"><label for="set-seed">Random seed</label><input id="set-seed" type="number" step="1" value="${state.seed}"></div></div></div>`;
+  $('#settings').innerHTML = h;
+}
+function wireSettings() {
+  $('#settings').addEventListener('input', e => {
+    const el = e.target, v = parseFloat(el.value);
+    if (!Number.isFinite(v) || v < 0) return;
+    if (el.dataset.set) state.params[el.dataset.set] = v / +el.dataset.sc;
+    else if (el.dataset.dow != null) state.params.dow[+el.dataset.dow] = v;
+    else if (el.id === 'set-seed') state.seed = Math.round(v);
+    schedule();
+  });
+  $('#resetParams').addEventListener('click', () => {
+    const keep = { coreBeds: state.params.coreBeds, escalationOpen: state.params.escalationOpen, occupied: state.params.occupied, nctrNow: state.params.nctrNow, waitingNow: state.params.waitingNow };
+    state.params = Object.assign({}, DEFAULT_PARAMS, { dow: DEFAULT_PARAMS.dow.slice() }, keep);
+    state.calibrated = null; state.seed = 20261118; renderSettings(); $('#calOut').innerHTML = ''; schedule();
+  });
+  $('#siteInput').addEventListener('input', e => { state.site = e.target.value.trim() || 'Demo General Hospital'; $('#siteName').textContent = state.site; if (last) renderBrief(last); save(); });
+}
+
+// ---------- calibration ----------
+const TEMPLATE = 'date,emergency_admissions,elective_admissions,discharges,occupied_beds,nctr\n';
+function exampleHistory() {
+  // one simulated path of the default hospital, 8 weeks ending yesterday
+  const days = 56, start = addDays(today, -days);
+  const run = runOnce(Object.assign({}, DEFAULT_PARAMS, { coreBeds: 640 }), [], days, start, 0, 99);
+  let csv = TEMPLATE;
+  run.forEach((s, i) => {
+    const d = addDays(start, i);
+    csv += `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')},${s.admittedE},${s.admittedEl},${s.discharged},${s.inpatients},${s.nctr}\n`;
+  });
+  return csv;
+}
+function parseDate(s) {
+  s = s.trim();
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/); if (m) return new Date(+m[1], +m[2] - 1, +m[3]);
+  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/); if (m) return new Date(+m[3], +m[2] - 1, +m[1]);
+  return null;
+}
+function parseCsv(text) {
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (lines.length < 2) throw new Error('Paste a header row and at least 28 days of data.');
+  const hdr = lines[0].toLowerCase().split(',').map(h => h.trim().replace(/[^a-z_]/g, ''));
+  const col = names => hdr.findIndex(h => names.includes(h));
+  const c = { date: col(['date', 'day']), em: col(['emergency_admissions', 'emergency', 'emerg', 'non_elective', 'nonelective']), el: col(['elective_admissions', 'elective', 'electives']), dis: col(['discharges', 'discharged']), occ: col(['occupied_beds', 'occupied', 'beds_occupied']), nctr: col(['nctr', 'no_criteria_to_reside']) };
+  if (c.date < 0 || c.em < 0) throw new Error('Needs at least a date column and an emergency_admissions column.');
+  const rows = [];
+  for (let i = 1; i < lines.length; i++) {
+    const v = lines[i].split(',');
+    const d = parseDate(v[c.date] || ''); const em = parseFloat(v[c.em]);
+    if (!d || !Number.isFinite(em)) continue;
+    const g = k => (c[k] >= 0 ? parseFloat(v[c[k]]) : NaN);
+    rows.push({ d, em, el: g('el'), dis: g('dis'), occ: g('occ'), nctr: g('nctr') });
+  }
+  rows.sort((a, b) => a.d - b.d);
+  if (rows.length < 28) throw new Error(`Found ${rows.length} usable days; at least 28 are needed so every weekday appears 4 times.`);
+  return { rows, has: { el: c.el >= 0, dis: c.dis >= 0, occ: c.occ >= 0, nctr: c.nctr >= 0 } };
+}
+const mean = a => a.reduce((s, x) => s + x, 0) / a.length;
+function steadyInpatients(p) {
+  const r = simulate(Object.assign({}, p, { coreBeds: 20000, escalationOpen: 0, waitingNow: 0 }), [], { horizon: 42, runs: 40, seed: 777, startDate: today });
+  return mean(r.days.slice(14).map(d => d.inpatients.p50));
+}
+function calibrate(text) {
+  const { rows, has } = parseCsv(text);
+  const p = Object.assign({}, state.params, { dow: state.params.dow.slice() });
+  const out = [];
+  p.emergMean = mean(rows.map(r => r.em));
+  const byDow = Array.from({ length: 7 }, () => []);
+  rows.forEach(r => byDow[dowIndex(r.d)].push(r.em));
+  p.dow = byDow.map(a => a.length ? mean(a) / p.emergMean : 1);
+  const sdow = p.dow.reduce((s, x) => s + x, 0) / 7; p.dow = p.dow.map(x => x / sdow);
+  out.push(['Emergency admissions per day', fmt1(p.emergMean)]);
+  out.push(['Day-of-week factors (Mon–Sun)', p.dow.map(x => x.toFixed(2)).join(' · ')]);
+  if (has.el) {
+    const wk = rows.filter(r => dowIndex(r.d) < 5 && Number.isFinite(r.el)).map(r => r.el), we = rows.filter(r => dowIndex(r.d) >= 5 && Number.isFinite(r.el)).map(r => r.el);
+    if (wk.length) p.electiveWeekday = mean(wk); if (we.length) p.electiveWeekend = mean(we);
+    out.push(['Elective inpatients, weekday / weekend day', `${fmt1(p.electiveWeekday)} / ${fmt1(p.electiveWeekend)}`]);
+  }
+  if (has.dis) {
+    const dw = rows.filter(r => dowIndex(r.d) < 5 && Number.isFinite(r.dis)).map(r => r.dis);
+    const ds = rows.filter(r => dowIndex(r.d) === 5 && Number.isFinite(r.dis)).map(r => r.dis);
+    const du = rows.filter(r => dowIndex(r.d) === 6 && Number.isFinite(r.dis)).map(r => r.dis);
+    if (dw.length && ds.length && du.length) {
+      const base = mean(dw);
+      p.dischargeSat = Math.min(p.dischargeWeekday, Math.max(0.1, p.dischargeWeekday * mean(ds) / base));
+      p.dischargeSun = Math.min(p.dischargeWeekday, Math.max(0.1, p.dischargeWeekday * mean(du) / base));
+      out.push(['Saturday / Sunday discharges vs weekday', `${pctTxt(mean(ds) / base, 0)} / ${pctTxt(mean(du) / base, 0)}`]);
+    }
+  }
+  let note = '';
+  if (has.occ) {
+    const occ = rows.filter(r => Number.isFinite(r.occ)).map(r => r.occ);
+    const L = mean(occ);
+    const lam = p.emergMean + (5 * p.electiveWeekday + 2 * p.electiveWeekend) / 7;
+    const W = L / lam;
+    out.push(["Little's law: average stay W = L ÷ λ", `${fmt0(L)} ÷ ${fmt1(lam)} = ${fmt1(W)} days`]);
+    if (has.nctr) {
+      const nc = rows.filter(r => Number.isFinite(r.nctr) && Number.isFinite(r.occ));
+      if (nc.length) { const share = mean(nc.map(r => r.nctr / r.occ)); out.push(['NCTR share of inpatients', pctTxt(share)]); }
+    }
+    // bisection on emergency stay so simulated long-run inpatients match L
+    let lo = 0.8, hi = 20;
+    const trial = Object.assign({}, p, { occupied: Math.round(L), nctrNow: has.nctr ? Math.round(mean(rows.filter(r => Number.isFinite(r.nctr)).map(r => r.nctr))) : p.nctrNow });
+    for (let k = 0; k < 14; k++) {
+      const mid = (lo + hi) / 2; trial.losEmerg = mid;
+      if (steadyInpatients(trial) > L) hi = mid; else lo = mid;
+    }
+    p.losEmerg = Math.round((lo + hi) / 2 * 100) / 100;
+    out.push(['Emergency stay to medically ready (fitted)', `${fmt1(p.losEmerg)} days`]);
+    const lastRow = rows[rows.length - 1];
+    if (Number.isFinite(lastRow.occ)) { p.occupied = Math.round(lastRow.occ); note = `Bed state now set from the last row (${fmtDate(lastRow.d)}).`; }
+    if (has.nctr && Number.isFinite(lastRow.nctr)) p.nctrNow = Math.round(lastRow.nctr);
+  } else {
+    note = 'No occupied_beds column, so length of stay was left as it was.';
+  }
+  return { p, out, note, n: rows.length, from: rows[0].d, to: rows[rows.length - 1].d };
+}
+function wireCalibrate() {
+  $('#loadExample').addEventListener('click', () => { $('#csvText').value = exampleHistory(); });
+  $('#csvFile').addEventListener('change', e => {
+    const f = e.target.files && e.target.files[0]; if (!f) return;
+    const r = new FileReader(); r.onload = () => { $('#csvText').value = String(r.result || ''); }; r.readAsText(f);
+  });
+  $('#copyTemplate').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(TEMPLATE); $('#calBusy').textContent = 'Template header copied.'; }
+    catch (e) { $('#csvText').value = TEMPLATE; $('#calBusy').textContent = 'Clipboard blocked; template placed in the box.'; }
+  });
+  $('#runCal').addEventListener('click', () => {
+    $('#calBusy').textContent = 'Fitting…';
+    setTimeout(() => {
+      try {
+        const res = calibrate($('#csvText').value);
+        state.params = res.p; state.calibrated = { n: res.n, from: res.from.toISOString().slice(0, 10), to: res.to.toISOString().slice(0, 10) };
+        $('#calOut').innerHTML = `<b>Calibrated on ${res.n} days, ${fmtDate(res.from)} to ${fmtDate(res.to)}.</b> ${esc(res.note)}<dl>${res.out.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
+        $('#calBusy').textContent = 'Applied to the forecast.';
+        syncInputs(); renderSettings(); schedule();
+      } catch (err) {
+        $('#calOut').innerHTML = `<span class="err">${esc(err.message)}</span>`; $('#calBusy').textContent = '';
+      }
+    }, 20);
+  });
+}
+
+// ---------- misc wiring ----------
+function wireMain() {
+  $('#boardSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; state.boardScen = b.dataset.s; renderBoard(last); });
+  $('#tblSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; state.tblScen = b.dataset.s; renderTable(last); });
+  $('#dayScrub').addEventListener('input', e => { state.boardDay = +e.target.value; renderBoard(last); renderRisk(last); });
+  $('#risk').addEventListener('click', e => { const c = e.target.closest('[data-day]'); if (!c) return; state.boardDay = +c.dataset.day; renderBoard(last); renderRisk(last); });
+  $('#copyBrief').addEventListener('click', async () => {
+    const t = $('#brief');
+    try { await navigator.clipboard.writeText(t.value); $('#copyMsg').textContent = 'Copied'; }
+    catch (e) { t.focus(); t.select(); $('#copyMsg').textContent = 'Press Ctrl+C to copy'; }
+    setTimeout(() => { $('#copyMsg').textContent = ''; }, 2500);
+  });
+  let rz; window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => last && drawFan(last), 150); });
+}
+
+load();
+syncInputs(); renderActs(); renderSettings(); renderRefs();
+wireRail(); wireSettings(); wireCalibrate(); wireMain();
+recompute();
+route();
+})();
+</script>
+</body>
+</html>
